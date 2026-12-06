@@ -84,6 +84,41 @@ class BundleTests(unittest.TestCase):
     def test_valid_spaced_path(self):
         self.check()
 
+    def test_packet_tunnel_requires_matching_group_and_extension(self):
+        self.info.update(CFBundleIdentifier='com.noob-rp.bimeron',
+                         RLExtensionKind='app-extension', RLKeychainGroup='TEAM.com.noob-rp.bimeron')
+        self.write_info()
+        extension = self.contents / 'PlugIns/BimeronPacketTunnel.appex/Contents'
+        (extension / 'MacOS').mkdir(parents=True)
+        binary = extension / 'MacOS/BimeronPacketTunnel'
+        binary.write_bytes(self.executable.read_bytes())
+        binary.chmod(0o755)
+        (extension / 'Resources').mkdir()
+        (extension / 'Resources/bimeron.icns').write_bytes(b'icon')
+        for contents in (self.contents, extension):
+            (contents / 'embedded.provisionprofile').write_bytes(b'synthetic profile')
+        provider = dict(CFBundleIdentifier='com.noob-rp.bimeron.packet', CFBundleIconFile='bimeron',
+                        RLKeychainGroup=self.info['RLKeychainGroup'],
+                        NSExtension={'NSExtensionPointIdentifier': 'com.apple.networkextension.packet-tunnel'})
+        info_path = extension / 'Info.plist'
+        info_path.write_bytes(plistlib.dumps(provider))
+        notices = self.contents / 'Resources/PacketTunnelCore'
+        notices.mkdir()
+        (notices / 'manifest.json').write_text(json.dumps(dict(
+            revision='76ebf78c8c6296f5a92fa407c741a2dbadfb5a25', production_shipping=False)))
+        for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
+            (notices / name).write_text('notice')
+        self.check()
+        provider['RLKeychainGroup'] = 'WRONG'
+        info_path.write_bytes(plistlib.dumps(provider))
+        with self.assertRaisesRegex(ValueError, 'Keychain group'):
+            self.check()
+        provider['RLKeychainGroup'] = self.info['RLKeychainGroup']
+        info_path.write_bytes(plistlib.dumps(provider))
+        binary.unlink()
+        with self.assertRaisesRegex(ValueError, 'executable missing'):
+            self.check()
+
     def test_plist_strings_formats(self):
         for format in (plistlib.FMT_XML, plistlib.FMT_BINARY):
             with self.subTest(format=format):

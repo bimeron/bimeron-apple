@@ -70,3 +70,15 @@ jobs:
         run: |
           test -x dist/Bimeron.app/Contents/MacOS/Bimeron
           python3 scripts/check-app-bundle.py dist/Bimeron.app
+      - uses: actions/checkout@v4
+        with:
+          repository: bimeron/bimeron-core
+          ref: 76ebf78c8c6296f5a92fa407c741a2dbadfb5a25
+          path: .packet-core-source
+          persist-credentials: false
+      - name: Build pinned Packet Tunnel and run native ABI smoke test
+        working-directory: .packet-core-source
+        env:
+          APPLE_EXTENSION_KIND: app-extension
+          BUNDLE_ID: com.noob-rp.bimeron
+        run: sh scripts/build-apple.sh

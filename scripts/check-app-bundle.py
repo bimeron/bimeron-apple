@@ -100,7 +100,8 @@ def check_bundle(app):
     with (contents / 'Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
     require(isinstance(info, dict), 'Info.plist must be a dictionary')
-    for key, expected in {'CFBundleIdentifier': 'org.bimeron.apple.dev',
+    packet_tunnel = info.get('RLExtensionKind') == 'app-extension'
+    for key, expected in {'CFBundleIdentifier': 'com.noob-rp.bimeron' if packet_tunnel else 'org.bimeron.apple.dev',
                           'CFBundleName': 'Bimeron', 'CFBundleDisplayName': 'Bimeron',
                           'CFBundleExecutable': 'Bimeron', 'CFBundleIconFile': 'bimeron',
                           'CFBundlePackageType': 'APPL'}.items():
@@ -141,6 +142,29 @@ def check_bundle(app):
             'English and Russian localization keys differ: '
             f'English only: {sorted(tables[0].keys() - tables[1].keys())}; '
             f'Russian only: {sorted(tables[1].keys() - tables[0].keys())}')
+    if packet_tunnel:
+        extension = contents / 'PlugIns/BimeronPacketTunnel.appex/Contents'
+        provider = plistlib.loads((extension / 'Info.plist').read_bytes())
+        require(provider.get('CFBundleIdentifier') == info['CFBundleIdentifier'] + '.packet',
+                'Packet Tunnel identifier mismatch')
+        require(provider.get('NSExtension', {}).get('NSExtensionPointIdentifier') ==
+                'com.apple.networkextension.packet-tunnel', 'Invalid Packet Tunnel extension point')
+        require(provider.get('CFBundleIconFile') == 'bimeron', 'Packet Tunnel icon missing')
+        require(provider.get('RLKeychainGroup') == info.get('RLKeychainGroup') and
+                bool(info.get('RLKeychainGroup')), 'Shared Keychain group mismatch')
+        binary = extension / 'MacOS/BimeronPacketTunnel'
+        require(os.access(binary, os.X_OK), 'Packet Tunnel executable missing')
+        check_macho(binary.read_bytes())
+        nonempty(extension / 'Resources/bimeron.icns')
+        nonempty(extension / 'embedded.provisionprofile')
+        nonempty(contents / 'embedded.provisionprofile')
+        packet_core = resources / 'PacketTunnelCore'
+        packet_manifest = json.loads((packet_core / 'manifest.json').read_text())
+        require(packet_manifest.get('revision') == '76ebf78c8c6296f5a92fa407c741a2dbadfb5a25'
+                and packet_manifest.get('production_shipping') is False,
+                'Invalid Packet Tunnel Core manifest')
+        for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
+            nonempty(packet_core / name)
 
 
 def main():

@@ -7,6 +7,7 @@ import Observation
 
 @MainActor @Observable final class CoreConnection {
     nonisolated static let revision = "baf3d0e1b061b6f1210b0d9aa040c9512fe646a1"
+    private let packetTunnel: PacketTunnelController?
     private let client: DaemonClient
     private(set) var state: LifecycleState = .unknown
     private(set) var busy = false
@@ -33,6 +34,8 @@ import Observation
          launch: @escaping @Sendable () async throws -> Void = { try await CoreLauncher.launch() },
          waitAttempts: Int = 20,
          pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) }) {
+        packetTunnel = Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String == "app-extension"
+            ? PacketTunnelController(bundleID: Bundle.main.bundleIdentifier ?? "com.noob-rp.bimeron") : nil
         self.launch = launch
         self.pause = pause
         self.waitAttempts = waitAttempts
@@ -103,6 +106,7 @@ import Observation
         guard !busy, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
+        if packetTunnel != nil { await refreshPacketTunnel(); return }
         await client.reconcile()
         await update()
         await pollTelemetry()
@@ -113,6 +117,12 @@ import Observation
         busy = true
         defer { busy = false }
         launchError = nil
+        if let packetTunnel {
+            do { try await packetTunnel.start(file: file); actionError = nil }
+            catch { actionError = "session_start_failed"; reason = "VPN configuration could not be saved or started." }
+            await refreshPacketTunnel()
+            return
+        }
         await client.reconcile(waitForInFlight: true)
         if await client.incompatible {
             launchError = .incompatible
@@ -159,6 +169,12 @@ import Observation
         guard canStop else { return false }
         busy = true
         defer { busy = false }
+        if let packetTunnel {
+            do { try await packetTunnel.stop(); actionError = nil }
+            catch { actionError = "session_stop_failed" }
+            await refreshPacketTunnel()
+            return actionError == nil
+        }
         await client.reconcile(waitForInFlight: true)
         await update()
         // A session may have finished since the last status poll.
@@ -169,6 +185,7 @@ import Observation
     }
 
     func refreshForQuit() async {
+        if packetTunnel != nil { await refreshPacketTunnel(); return }
         await client.reconcile(waitForInFlight: true)
         await update()
     }
@@ -190,6 +207,52 @@ import Observation
         }
         return "VPN could not be stopped in time. The app will stay open."
     }
+
+    private func refreshPacketTunnel() async {
+        guard let packetTunnel else { return }
+        do {
+            try await packetTunnel.refresh()
+            reachable = packetTunnel.reachable
+            state = packetTunnel.state
+            active = packetTunnel.active
+            profileName = packetTunnel.profileName
+            if actionError == nil { reason = packetTunnel.reason }
+            lastKnownSessionActive = active
+            if active { sessionObservedThisRun = true }
+            if let data = try await packetTunnel.status(),
+               let snapshot = try? JSONDecoder().decode(PacketTunnelSnapshot.self, from: data) {
+                reason = snapshot.status.LastError.isEmpty ? nil : snapshot.status.LastError
+                if let name = snapshot.status.Session?.profile_name { profileName = name }
+                if let session = snapshot.status.Session?.id {
+                    var value = statistics ?? ConnectionStatistics(staleAfter: .seconds(10), historyLimit: 60, eventLimit: 0)
+                    let identity = ConnectionStatistics.Identity(instance: "packet-tunnel", session: session)
+                    if value.token?.identity != identity { value.confirm(identity) }
+                    if let token = value.token {
+                        packetSequence += 1
+                        value.observe(token: token, sequence: packetSequence,
+                                      at: packetOrigin.duration(to: .now), status: .connected,
+                                      counters: .init(bytesUp: snapshot.stats.bytes_up, bytesDown: snapshot.stats.bytes_down))
+                    }
+                    statistics = value
+                }
+            } else if !active { statistics = nil }
+            if observedState != state {
+                journal.append(LogEntry(message: "NetworkExtension: \(state)"))
+                journal = Array(journal.suffix(500))
+                observedState = state
+            }
+        } catch {
+            statistics = nil
+            // A missing provider reply is a telemetry failure, not evidence that NE stopped.
+            if !packetTunnel.reachable {
+                reachable = false
+                state = .unknown
+            }
+        }
+    }
+
+    private let packetOrigin = ContinuousClock.now
+    private var packetSequence: UInt64 = 0
 
     private func update() async {
         actionError = await client.actionError
