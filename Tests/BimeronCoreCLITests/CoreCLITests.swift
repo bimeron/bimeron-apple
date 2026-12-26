@@ -310,3 +310,81 @@ struct CoreCLITests {
         try fixture.unchanged()
     }
 }
+
+@Test func xrayAdmissionOldCLIIsUnavailableBeforePrivateInput() async throws {
+    let fixture = try Fixture("""
+    IFS= read -r line || true
+    if [ "$line" != '{}' ]; then printf '%s\n' unexpected > "$(dirname "$0")/sent-private-record"; fi
+    printf '%s\n' 'unknown command' >&2
+    exit 2
+    """)
+    defer { fixture.cleanup() }
+    let marker = fixture.directory.appending(path: "sent-private-record")
+    await #expect(throws: XrayAdmissionError.unavailable) {
+        try await fixture.client().admitXrayRecord(Data("private fixture".utf8))
+    }
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+}
+
+@Test func xrayAdmissionUsesVersionedStdinContract() async throws {
+    let fixture = try Fixture("""
+    test "$#" -eq 1 && test "$1" = xray-admit || exit 9
+    payload=$(cat)
+    case "$payload" in
+      '{}') printf '%s\n' '{"version":1,"code":"entry_invalid"}' ;;
+      '{"version":1,"kind":"XRAY_JSON","config":{}}') printf '%s\n' '{"version":1,"code":"duplicate_key"}' ;;
+      *) exit 9 ;;
+    esac
+    """)
+    defer { fixture.cleanup() }
+    let record = Data(#"{"version":1,"kind":"XRAY_JSON","config":{}}"#.utf8)
+    #expect(try await fixture.client().admitXrayRecord(record) == .duplicateKey)
+}
+
+@Test(arguments: [
+    #"{"version":1,"code":"ok"}"#,
+    #"{"version":2,"code":"entry_invalid"}"#,
+    #"{"version":1,"code":"unknown"}"#
+])
+func xrayAdmissionProbeRejectsFalseSuccessAndUnknownResponses(response: String) async throws {
+    let fixture = try Fixture("cat >/dev/null; printf '%s\\n' '\(response)'")
+    defer { fixture.cleanup() }
+    await #expect(throws: XrayAdmissionError.unavailable) {
+        try await fixture.client().admitXrayRecord(Data("private fixture".utf8))
+    }
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BIMERON_A06_XRAY_CLI"] != nil))
+func xrayAdmissionUsesFinalOfflineCoreCLI() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["BIMERON_A06_XRAY_CLI"])
+    let cli = CoreCLI(executableURL: URL(fileURLWithPath: path))
+    let fixture = #"{"version":1,"kind":"XRAY_JSON","config":{"dns":{"servers":["https://example.test/query"]},"outbounds":[{"protocol":"blackhole","tag":"selected"}]}}"#
+    let duplicate = fixture.replacingOccurrences(of: #""tag":"selected""#, with: #""tag":"other","tag":"selected""#)
+
+    #expect(try await cli.admitXrayRecord(Data(fixture.utf8)) == .ok)
+    #expect(try await cli.admitXrayRecord(Data(duplicate.utf8)) == .duplicateKey)
+}
+
+@Test func xrayAdmissionReverifiesExecutableAfterProbeBeforePrivateInput() async throws {
+    let fixture = try Fixture("""
+    payload=$(cat)
+    folder=$(dirname "$0")
+    if [ "$payload" = '{}' ]; then
+        touch "$folder/probed"
+        printf '%s\n' '{"version":1,"code":"entry_invalid"}'
+    else
+        touch "$folder/private-input"
+        printf '%s\n' '{"version":1,"code":"ok"}'
+    fi
+    """)
+    defer { fixture.cleanup() }
+    let probed = fixture.directory.appending(path: "probed")
+    let privateInput = fixture.directory.appending(path: "private-input")
+    await #expect(throws: XrayAdmissionError.unavailable) {
+        try await fixture.client().admitXrayRecord(Data("private fixture".utf8), verifyExecutable: {
+            if FileManager.default.fileExists(atPath: probed.path) { throw XrayAdmissionError.unavailable }
+        })
+    }
+    #expect(FileManager.default.fileExists(atPath: probed.path))
+    #expect(!FileManager.default.fileExists(atPath: privateInput.path))
+}

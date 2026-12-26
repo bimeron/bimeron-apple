@@ -141,3 +141,41 @@ final class ConnectionStatisticsTests: XCTestCase {
         XCTAssertTrue(model.events.isEmpty)
     }
 }
+
+extension ConnectionStatisticsTests {
+    func testLatencyBindingTimeoutAndManualRefresh() throws {
+        var stats = model()
+        var ping = EndpointLatency()
+        let first = EndpointLatency.Binding(token: stats.confirm(identity), endpoint: "fixture")
+        let old = try XCTUnwrap(ping.poll(first, at: .zero))
+        let second = EndpointLatency.Binding(token: stats.confirm(identity), endpoint: "fixture")
+        let current = try XCTUnwrap(ping.poll(second, at: .seconds(1)))
+        ping.complete(old, latency: .milliseconds(4), at: .seconds(2))
+        XCTAssertEqual(ping.state, .pending)
+        XCTAssertNil(ping.poll(second, at: .seconds(6)))
+        ping.complete(current, latency: .milliseconds(2), at: .seconds(6))
+        XCTAssertEqual(ping.state, .unavailable)
+        let retry = try XCTUnwrap(ping.poll(second, at: .seconds(7), manual: true))
+        ping.complete(retry, latency: .milliseconds(8), at: .seconds(8))
+        XCTAssertEqual(ping.state, .measured(.milliseconds(8)))
+        XCTAssertNil(ping.poll(second, at: .seconds(36)))
+        XCTAssertNotNil(ping.poll(second, at: .seconds(37)))
+        XCTAssertNotNil(ping.poll(.init(token: second.token, endpoint: "other"), at: .seconds(38)))
+        XCTAssertNil(ping.poll(nil, at: .seconds(39), manual: true))
+        XCTAssertEqual(ping.state, .unavailable)
+    }
+
+    func testIdleTrafficGapAndReset() {
+        var stats = model()
+        let token = stats.confirm(identity)
+        feed(&stats, token, 1, .zero, 0)
+        feed(&stats, token, 2, .seconds(1), 0)
+        XCTAssertEqual(stats.latest?.rate?.bytesDownPerSecond, 0)
+        XCTAssertEqual(stats.latest?.rate?.bytesUpPerSecond, 0)
+        feed(&stats, token, 3, .seconds(2), nil)
+        feed(&stats, token, 4, .seconds(3), 500)
+        XCTAssertNil(stats.latest?.rate)
+        feed(&stats, token, 5, .seconds(4), 1)
+        XCTAssertNil(stats.latest?.rate)
+    }
+}

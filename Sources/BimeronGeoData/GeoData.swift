@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-public enum GeoDataKind: String, Sendable { case geoip, geosite }
+public enum GeoDataKind: String, Sendable, Codable, CaseIterable { case geoip, geosite }
 
 public struct GeoDataInventory: Sendable, Equatable {
     public let file: URL
@@ -12,7 +12,7 @@ public struct GeoDataInventory: Sendable, Equatable {
 }
 
 /// Caller assertions, not independently authenticated provider metadata.
-public struct GeoDataSource: Sendable {
+public struct GeoDataSource: Sendable, Codable, Equatable {
     public let provenance: String
     public let checksumProvenance: String
     public let sha256: String
@@ -40,7 +40,7 @@ public struct GeoDataManager: Sendable {
     public static let chunkBytes = 64 * 1024
     public typealias Validator = @Sendable (URL, GeoDataKind) async throws -> Void
 
-    private let cacheDirectory: URL
+    let cacheDirectory: URL
     private let validator: Validator
     // Internal fault seam exercises publication failures without replacing filesystem policy.
     var beforePublication: @Sendable () throws -> Void = {}

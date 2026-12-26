@@ -5,7 +5,12 @@ struct ProtocolField: Identifiable {
     let title: String
     var secret = false
     var file = false
+    private var options: [String]?
     var choices: [String]? {
+        options ?? defaultChoices
+    }
+
+    private var defaultChoices: [String]? {
         switch id {
         case "Method": ["aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305"]
         case "Plugin": ["", "obfs-local", "v2ray-plugin"]
@@ -23,7 +28,8 @@ struct ProtocolField: Identifiable {
         }
     }
 
-    init(_ key: String, title: String? = nil, secret: Bool = false, file: Bool = false) {
+    init(_ key: String, title: String? = nil, secret: Bool = false, file: Bool = false, options: [String]? = nil) {
+        self.options = options
         id = key
         self.title = title ?? key
         self.secret = secret
@@ -57,7 +63,7 @@ struct ProtocolField: Identifiable {
         case .ssh:
             return endpoint + [Self("Username")]
         case .naive:
-            return endpoint + credentials + [sni]
+            return endpoint + credentials + [sni, Self("Network", title: "Transport", options: ["", "quic"])]
         case .trojan:
             return endpoint + [Self("Password", secret: true), sni] + transportFields
         case .vless:
@@ -67,7 +73,22 @@ struct ProtocolField: Identifiable {
                 + transportFields + [Self("WSEarlyData", title: "WebSocket early data"),
                                      Self("XHTTPMode", title: "XHTTP mode"), Self("XHTTPPath", title: "XHTTP path"),
                                      Self("XHTTPHost", title: "XHTTP host"), Self("XHTTPExtra", title: "XHTTP extra")]
-        case .dynamicShadowsocks, .vmess, .hysteria2, .anytls, .tuic:
+        case .hysteria2:
+            return EditorProtocol.hysteria2.fields.map(generated)
+        case .tuic:
+            return EditorProtocol.tuic.fields.map(generated)
+        case .anytls:
+            return EditorProtocol.anytls.fields.map(generated)
+        case .vmess:
+            let common = fields(for: .vless).filter { !["Flow", "WSEarlyData"].contains($0.id) }
+            return common.map { field in
+                switch field.id {
+                case "Encryption": Self(field.id, options: [""] + (generated("VMessSecurity").choices ?? []))
+                case "Network": Self(field.id, title: field.title, options: ["", "tcp", "ws", "httpupgrade", "grpc", "xhttp"])
+                default: field
+                }
+            }
+        case .dynamicShadowsocks:
             return []
         }
     }

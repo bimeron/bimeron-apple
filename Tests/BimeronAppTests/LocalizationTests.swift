@@ -1,3 +1,4 @@
+import BimeronCoreCLI
 import Foundation
 import Testing
 @testable import BimeronApp
@@ -46,7 +47,7 @@ import Testing
     let second = try IsolatedAppSettings()
     let model = AppModel(coreCLI: nil, defaults: defaults, preferredLanguages: ["en"])
     model.language = "ru"
-    model.theme = "dark"
+    model.theme = .dark
     #expect(second.defaults.string(forKey: "language") == nil)
     #expect(second.defaults.string(forKey: "theme") == nil)
     first = nil
@@ -91,4 +92,76 @@ import Testing
         #expect(Localization.text(key, language: "en") == key)
         #expect(Localization.text(key, language: "ru") != key)
     }
+}
+
+@Test func quitDetailsAndWebSocketRealityGuidanceHaveRussianTranslations() {
+    let keys = QuitStopFailure.preparationTimedOut.details + QuitStopFailure.stopTimedOut.details
+        + QuitStopFailure.cleanupUnconfirmed.details + [
+            "VPN stop could not be verified. The app will stay open.",
+            "Hide Details…", "Show Details…",
+            "Core requires TLS for VLESS over WebSocket. Select TLS or change the transport to use REALITY."
+        ]
+    for key in keys {
+        #expect(Localization.text(key, language: "ru") != key)
+    }
+}
+
+@Test func wireGuardLocalizationPreservesErrorAndAccessibilityFormats() {
+    let sourceError = "Unable to open the WireGuard source."
+    #expect(Localization.text(sourceError, language: "en") == sourceError)
+    #expect(Localization.text(sourceError, language: "ru") == "Не удалось открыть исходную конфигурацию WireGuard.")
+    #expect(String(format: Localization.text("Byte %lld", language: "ru"), Int64(3)) == "Байт 3")
+    let removal = "AmneziaWG %@ does not use these settings: %@. Cancel to keep them."
+    #expect(String(format: Localization.text(removal, language: "ru"), "2.0", "Jc") ==
+            "AmneziaWG 2.0 не использует эти параметры: Jc. Отмените смену, чтобы сохранить их.")
+}
+
+@Test @MainActor func wireGuardFieldAndRejectionUseLocalizedLabels() throws {
+    func ru(_ key: String) -> String { Localization.text(key, language: "ru") }
+    let field = WireGuardEditor.fieldTitle("Interface", "Address")
+    #expect(ru(field) == "Адреса туннеля")
+    #expect(ru(WireGuardEditor.fieldTitle("Interface", "ListenPort")) == "Порт прослушивания")
+    #expect(ru(WireGuardEditor.fieldTitle("Peer", "Endpoint")) == "Адрес сервера")
+    #expect(ru(WireGuardEditor.fieldTitle("Peer", "AllowedIPs")) == "Разрешённые IP-префиксы")
+    #expect(ru("Remove incompatible settings?") == "Удалить несовместимые параметры?")
+
+    let decoder = JSONDecoder()
+    func problem(_ code: String) throws -> WGProblem {
+        try decoder.decode(WGProblem.self, from: Data(#"{"code":"\#(code)"}"#.utf8))
+    }
+    let allowedIPs = try problem("wireguard_allowed_ips_invalid")
+    let unknown = try problem("unrecognized_core_code")
+    #expect(ru(WireGuardEditor.rejectionMessage([allowedIPs])) == "Введите префиксы IPv4 или IPv6 через запятую.")
+    #expect(ru(WireGuardEditor.rejectionMessage([unknown])) == "Ядро отклонило изменение.")
+    #expect(ru(WireGuardEditor.rejectionMessage([])) == "Ядро отклонило изменение.")
+    let override = WireGuardEditor.rejectionMessage([allowedIPs], failureMessage: "Core could not generate the client key pair.")
+    #expect(ru(override) == "Ядро не смогло создать пару ключей клиента.")
+}
+
+
+@Test @MainActor func wireGuardRawProblemAndRevealLabelsUseLocalizedFieldNames() throws {
+    let problem = try JSONDecoder().decode(WGProblem.self, from: Data(
+        #"{"code":"value_required","section":"Interface","field":"Address"}"#.utf8
+    ))
+    func ru(_ key: String) -> String { Localization.text(key, language: "ru") }
+    func en(_ key: String) -> String { Localization.text(key, language: "en") }
+    #expect(WireGuardEditor.problemSummary(problem, translate: ru) ==
+            "Адреса туннеля: Заполните обязательное поле.")
+    #expect(WireGuardEditor.problemSummary(problem, translate: en) ==
+            "Tunnel addresses: This value is required.")
+    let headerProblem = try JSONDecoder().decode(WGProblem.self, from: Data(
+        #"{"code":"wireguard_key_invalid","section":"Interface","field":"HeaderProtectionKey"}"#.utf8
+    ))
+    let headerKey = WireGuardEditor.fieldTitle("Interface", "HeaderProtectionKey")
+    #expect(en(headerKey) == "Header protection key")
+    #expect(ru(headerKey) == "Ключ защиты заголовка")
+    #expect(WireGuardEditor.problemSummary(headerProblem, translate: ru) ==
+            "Ключ защиты заголовка: " + ru("Enter a valid 32-byte key encoded in Base64."))
+    #expect(String(format: ru("Show value for %@"), ru(headerKey)) ==
+            "Показать значение поля «Ключ защиты заголовка»")
+    #expect(String(format: ru("Hide value for %@"), ru(headerKey)) ==
+            "Скрыть значение поля «Ключ защиты заголовка»")
+    let key = WireGuardEditor.fieldTitle("Interface", "PrivateKey")
+    #expect(String(format: ru("Show value for %@"), ru(key)) == "Показать значение поля «Закрытый ключ»")
+    #expect(String(format: ru("Hide value for %@"), ru(key)) == "Скрыть значение поля «Закрытый ключ»")
 }

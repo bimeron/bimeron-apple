@@ -21,7 +21,9 @@ struct DiagnosticSnapshot: Identifiable {
         osVersion = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
     }
 
-    func text(includeFreeText: Bool) -> String {
+    enum Format { case diagnostics, eventLog }
+
+    func text(includeFreeText: Bool, format: Format = .diagnostics) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = timeZone
         let records = entries.compactMap { entry -> String? in
@@ -30,8 +32,13 @@ struct DiagnosticSnapshot: Identifiable {
                 return "\(timestamp) source=\(event.source.rawValue) type=\(event.kind.rawValue) outcome=\(event.outcome.rawValue)"
                     + (event.attemptID.map { " guiAttempt=\($0.uuidString)" } ?? "")
             }
+            if format == .eventLog {
+                let content = includeFreeText ? entry.message : "[free text excluded]"
+                return "\(timestamp) source=\(entry.source) \(content)"
+            }
             return includeFreeText ? "\(timestamp) FREE TEXT: \(entry.message)" : nil
         }
+        if format == .eventLog { return records.joined(separator: "\n") }
         let latestLifecycle = entries.last { $0.event?.source == .lifecycle }?.event?.outcome ?? .unknown
         return (["Bimeron diagnostics", "Captured: \(formatter.string(from: capturedAt))",
                  "App: \(appVersion)", "macOS: \(osVersion)", "Profiles: \(profileCount)",

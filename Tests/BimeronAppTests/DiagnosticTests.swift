@@ -136,3 +136,38 @@ import BimeronCoreCLI
     #expect(unavailable.log.compactMap(\.event).map(\.outcome) == [.started, .unavailable])
     #expect(unavailable.log.compactMap(\.event).allSatisfy { $0.source == .gui && $0.kind == .profileSave })
 }
+
+@Test @MainActor func eventLogFreezesReviewedUTF8AndOmitsSensitiveText() throws {
+    var history = DiagnosticHistory()
+    history.append("🔐 key=secret https://example.invalid /Users/fixture/key")
+    let snapshot = DiagnosticSnapshot(entries: history.entries, profileCount: 3)
+    let safe = snapshot.text(includeFreeText: false, format: .eventLog)
+    #expect(safe.contains("source=gui"))
+    for fragment in ["secret", "https://", "/Users/", "Profiles:"] {
+        #expect(!safe.contains(fragment))
+    }
+    let reviewed = snapshot.text(includeFreeText: true, format: .eventLog)
+    history.clear()
+    #expect(reviewed.contains("🔐"))
+    #expect(snapshot.text(includeFreeText: true, format: .eventLog) == reviewed)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try DiagnosticExportView.write(reviewed, to: file)
+    #expect(try Data(contentsOf: file) == Data(reviewed.utf8))
+    #expect(throws: Error.self) {
+        try DiagnosticExportView.write(reviewed, to: file.appendingPathComponent("invalid"))
+    }
+}
+
+@Test func boundedEventLogPreviewBenchmark() {
+    var history = DiagnosticHistory()
+    for _ in 0..<DiagnosticHistory.entryLimit { history.append("fixture") }
+    let snapshot = DiagnosticSnapshot(entries: history.entries, profileCount: 0)
+    var preview = ""
+    let elapsed = ContinuousClock().measure {
+        preview = snapshot.text(includeFreeText: false, format: .eventLog)
+    }
+    #expect(preview.split(separator: "\n").count == DiagnosticHistory.entryLimit)
+    #expect(!preview.contains("fixture"))
+    print("Safe event log preview (5000 records): \(elapsed)")
+}

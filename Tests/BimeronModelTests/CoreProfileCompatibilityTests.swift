@@ -5,6 +5,7 @@ import Testing
 private let accessLinks = [
     ("SS", "ss://YWVzLTI1Ni1nY206cmVwbGFjZS1tZQ@server.example.com:8388#Example"),
     ("SSConf", "ssconf://server.example.com/config?token=placeholder#Example"),
+    ("SS", "ss://YWVzLTI1Ni1nY206Zml4dHVyZQ@[2001:db8::1]:8388/?plugin=v2ray-plugin%3Btls#Caf%C3%A9"),
     ("SOCKS5", "socks5://user:placeholder@server.example.com:1080"),
     ("HTTP", "http://user:placeholder@server.example.com:8080"),
     ("HTTP", "https://server.example.com:443"),
@@ -32,9 +33,14 @@ private let accessLinks = [
         #expect(profile.document.protocolName != "Config")
         profile.document.set("Profile", "Name", "Renamed " + source)
         try await library.update(profile)
-        let reloaded = try await library.load().profiles.first { $0.id == profile.id }
+        let reloaded = try await ProfileLibrary(directory: directory).load().profiles.first { $0.id == profile.id }
         #expect(reloaded == profile)
         #expect(reloaded?.document.accessKey == link)
+        var rejected = profile
+        rejected.document.set("AccessKey", source, "https://")
+        let invalid = rejected
+        await #expect(throws: ProfileError.self) { try await library.update(invalid) }
+        #expect(try await ProfileLibrary(directory: directory).load().profiles.first { $0.id == profile.id } == profile)
         var generic = profile.document
         generic.remove("AccessKey", source)
         generic.set("AccessKey", "Key", link)
@@ -86,7 +92,7 @@ private let accessLinks = [
 @Test func mixedSourcesWrongSchemesAndUnsupportedExplicitTypesAreRejected() throws {
     let prefix = "[Profile]\nVersion = 1\nName = Test\n[AccessKey]\n"
     for source in ["VMess = vmess://example\nTUIC = tuic://example", "VLESS = trojan://example",
-                   "HTTP = masque://example", "Type = vmess\nServer = example.com\nPort = 443",
+                   "HTTP = masque://example", "Type = unsupported\nServer = example.com\nPort = 443",
                    "Server = example.com\nPort = 443"] {
         let document = try ConfigDocument(prefix + source)
         #expect(throws: ProfileError.self) { try document.validateLocally() }
@@ -150,4 +156,23 @@ private let accessLinks = [
     #expect(document.accessKey == "trojan://example")
     document.setMode("vpn")
     try document.validateLocally()
+}
+
+@Test func externalConfImportRejectsAmbiguousAccessSourcesWithoutReplacingSnapshot() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let external = root.appending(path: "Example source.conf")
+    let marker = "\u{FEFF}[Profile]\r\nVersion = 1\r\nName = Fixture\r\n[AccessKey]\r\n"
+    let bytes = Data((marker + "SOCKS5 = socks5://user:fixture@[2001:db8::1]:1080\r\n# retain\r\n").utf8)
+    try bytes.write(to: external)
+    let folder = root.appending(path: "library")
+    let library = ProfileLibrary(directory: folder)
+    let saved = try await library.importFile(external)
+    #expect(Data(saved.document.text.utf8) == bytes)
+    let ambiguous = bytes + Data("HTTP = http://proxy.example.invalid:8080\r\n".utf8)
+    try ambiguous.write(to: external, options: .atomic)
+    await #expect(throws: ProfileError.invalid("AccessKey")) { try await library.importFile(external) }
+    #expect(try Data(contentsOf: external) == ambiguous)
+    #expect(try await ProfileLibrary(directory: folder).load().profiles == [saved])
 }

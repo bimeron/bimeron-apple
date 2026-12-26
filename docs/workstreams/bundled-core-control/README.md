@@ -13,7 +13,7 @@ the Core and unchanged detach helper digests from their binaries.
 
 The builder makes an isolated shared clone and checks out that full commit; it
 never builds from or modifies the source repository's working tree. The recipe
-requires Go 1.26.9, native Darwin architecture, `CGO_ENABLED=0`, `-mod=readonly`,
+requires Go 1.26.12, native Darwin architecture, `CGO_ENABLED=0`, `-mod=readonly`,
 `-trimpath`, `-buildvcs=true`, and a fixed development version/build ID. Module
 network access and automatic toolchain downloads are disabled during the build.
 Cached dependencies are required. CI prepares its dependency cache separately.
@@ -22,7 +22,7 @@ Build from the Apple repository root:
 
 ```sh
 BIMERON_CORE_SOURCE=/absolute/path/to/bimeron-core \
-BIMERON_GO=/absolute/path/to/go1.26.9/bin/go \
+BIMERON_GO=/absolute/path/to/go1.26.12/bin/go \
 BIMERON_GIT=/absolute/path/to/git sh scripts/build-app.sh
 ```
 

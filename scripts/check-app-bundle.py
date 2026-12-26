@@ -8,7 +8,16 @@ from pathlib import Path
 import plistlib
 import re
 import struct
+import subprocess
 import sys
+from xml.parsers.expat import ExpatError
+
+from core_revision import development_revision
+from go_toolchain import GO_VERSION
+
+
+PRODUCT_VERSION = (Path(__file__).resolve().parents[1] /
+                   'Sources/BimeronApp/Resources/ProductVersion.txt').read_text().strip()
 
 
 def require(condition, message):
@@ -16,7 +25,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check_macho(data):
+def check_macho(data, maximum_macos=14):
     """Recognize an executable Mach-O header, including universal binaries."""
     magics = {b'\xce\xfa\xed\xfe': ('<', 28), b'\xcf\xfa\xed\xfe': ('<', 32),
               b'\xfe\xed\xfa\xce': ('>', 28), b'\xfe\xed\xfa\xcf': ('>', 32)}
@@ -25,6 +34,25 @@ def check_macho(data):
         require(len(data) >= size, 'Truncated Mach-O header')
         require(struct.unpack_from(endian + 'I', data, 12)[0] == 2,
                 'Mach-O file is not an executable')
+        count, commands_size = struct.unpack_from(endian + 'II', data, 16)
+        end = size + commands_size
+        require(end <= len(data), 'Truncated Mach-O load commands')
+        minimum = None
+        for _ in range(count):
+            require(size + 8 <= end, 'Truncated Mach-O load command')
+            command, length = struct.unpack_from(endian + 'II', data, size)
+            require(length >= 8 and size + length <= end, 'Invalid Mach-O load command size')
+            if command in (0x24, 0x32):
+                require(length >= (24 if command == 0x32 else 16), 'Invalid macOS version command')
+                if command == 0x32:
+                    require(struct.unpack_from(endian + 'I', data, size + 8)[0] == 1,
+                            'Mach-O platform is not macOS')
+                require(minimum is None, 'Duplicate Mach-O minimum macOS command')
+                minimum = struct.unpack_from(endian + 'I', data, size + (12 if command == 0x32 else 8))[0]
+            size += length
+        require(size == end, 'Invalid Mach-O load command table')
+        require(minimum is not None and 0 < minimum <= maximum_macos << 16,
+                f'Mach-O minimum macOS exceeds {maximum_macos}.0 or is missing')
         return
     fat = {b'\xca\xfe\xba\xbe': ('>', False), b'\xbe\xba\xfe\xca': ('<', False),
            b'\xca\xfe\xba\xbf': ('>', True), b'\xbf\xba\xfe\xca': ('<', True)}
@@ -42,7 +70,7 @@ def check_macho(data):
                 and offset + size <= len(data), 'Invalid universal slice bounds')
         slice_data = data[offset:offset + size]
         require(slice_data[:4] in magics, 'Universal slice is not Mach-O')
-        check_macho(slice_data)
+        check_macho(slice_data, maximum_macos)
 
 
 # SwiftPM may leave .strings as OpenStep text or convert them to a plist.
@@ -95,13 +123,47 @@ def nonempty(path):
     require(path.is_file() and path.stat().st_size > 0, f'Missing or empty file: {path}')
 
 
-def check_bundle(app):
+def check_entitlements(info, signed, group):
+    require(isinstance(signed, dict), 'Signed entitlements must be a dictionary')
+    team = signed.get('com.apple.developer.team-identifier')
+    require(isinstance(team, str) and team and signed.get('com.apple.application-identifier') ==
+            team + '.' + info['CFBundleIdentifier'], 'Signed application identifier mismatch')
+    groups = signed.get('keychain-access-groups')
+    require(isinstance(groups, list) and group in groups and group == team + '.com.noob-rp.bimeron',
+            'Signed Keychain group mismatch')
+    capabilities = signed.get('com.apple.developer.networking.networkextension')
+    require(isinstance(capabilities, list) and 'packet-tunnel-provider' in capabilities,
+            'Missing Packet Tunnel entitlement')
+
+
+def check_provider_go(binary, expected):
+    env = dict(os.environ, GOTOOLCHAIN='local', GOPROXY='off', GOSUMDB='off')
+    output = subprocess.check_output(
+        [env.get('BIMERON_GO', 'go'), 'version', '-m', str(binary)], env=env, text=True)
+    first_line = output.splitlines()[0] if output else ''
+    require(first_line == f'{binary}: {expected}', 'Packet Tunnel binary Go version mismatch')
+
+
+def check_bundle(app, *, local_revision=None, signed=False, unsigned_staging=False):
+    _check_bundle(app, local_revision, signed, intermediate=False, unsigned_staging=unsigned_staging)
+
+
+def _check_bundle(app, local_revision, signed, *, intermediate, unsigned_staging=False):
+    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', PRODUCT_VERSION), 'Invalid product version format')
     contents = app / 'Contents'
     with (contents / 'Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
     require(isinstance(info, dict), 'Info.plist must be a dictionary')
     packet_tunnel = info.get('RLExtensionKind') == 'app-extension'
+    if unsigned_staging:
+        require(packet_tunnel and not signed and not intermediate, 'Expected unsigned Packet Tunnel staging')
+    if intermediate:
+        require(not packet_tunnel and not signed, 'Expected unsigned CLI intermediate')
+    elif local_revision is not None or signed:
+        require(packet_tunnel, 'Expected Packet Tunnel package')
     for key, expected in {'CFBundleIdentifier': 'com.noob-rp.bimeron' if packet_tunnel else 'org.bimeron.apple.dev',
+                          'CFBundleShortVersionString': PRODUCT_VERSION,
+                          'CFBundleVersion': '1', 'LSMinimumSystemVersion': '14.0',
                           'CFBundleName': 'Bimeron', 'CFBundleDisplayName': 'Bimeron',
                           'CFBundleExecutable': 'Bimeron', 'CFBundleIconFile': 'bimeron',
                           'CFBundlePackageType': 'APPL'}.items():
@@ -118,9 +180,12 @@ def check_bundle(app):
     resources = contents / 'Resources'
     install = resources / 'CoreInstall'
     manifest = json.loads((install / 'manifest.json').read_text())
-    require(manifest.get('revision') == 'baf3d0e1b061b6f1210b0d9aa040c9512fe646a1'
+    require(isinstance(manifest, dict), 'Core CLI manifest must be a JSON object')
+    require(manifest.get('product_version') == PRODUCT_VERSION
+            and manifest.get('version') == '0.1.0-ba26-dev'
+            and manifest.get('revision') == development_revision('baf3d0e1b061b6f1210b0d9aa040c9512fe646a1', local_revision)
             and manifest.get('modified') is False and manifest.get('platform') == 'darwin'
-            and manifest.get('go_version') == 'go1.26.9'
+            and manifest.get('go_version') == GO_VERSION
             and manifest.get('production_shipping') is False
             and manifest.get('metadata_authenticated') is False
             and manifest.get('provenance') == 'local-development-untrusted', 'Invalid development Core manifest')
@@ -133,6 +198,8 @@ def check_bundle(app):
     for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
         nonempty(install / name)
     bundle = resources / 'Bimeron_BimeronApp.bundle'
+    require((bundle / 'ProductVersion.txt').read_text().strip() == PRODUCT_VERSION,
+            'Product version resource mismatch')
     for path in (resources / 'bimeron.icns', bundle / 'bimeron.icns',
                  bundle / 'blue-64.png', bundle / 'menu-disconnected-44.png'):
         nonempty(path)
@@ -145,24 +212,48 @@ def check_bundle(app):
     if packet_tunnel:
         extension = contents / 'PlugIns/BimeronPacketTunnel.appex/Contents'
         provider = plistlib.loads((extension / 'Info.plist').read_bytes())
+        require(isinstance(provider, dict), 'Provider Info.plist must be a dictionary')
+        for key in ('CFBundleShortVersionString', 'CFBundleVersion'):
+            require(provider.get(key) == info[key], f'Packet Tunnel {key} mismatch')
         require(provider.get('CFBundleIdentifier') == info['CFBundleIdentifier'] + '.packet',
                 'Packet Tunnel identifier mismatch')
-        require(provider.get('NSExtension', {}).get('NSExtensionPointIdentifier') ==
+        extension_info = provider.get('NSExtension')
+        require(isinstance(extension_info, dict), 'NSExtension must be a dictionary')
+        require(extension_info.get('NSExtensionPointIdentifier') ==
                 'com.apple.networkextension.packet-tunnel', 'Invalid Packet Tunnel extension point')
         require(provider.get('CFBundleIconFile') == 'bimeron', 'Packet Tunnel icon missing')
-        require(provider.get('RLKeychainGroup') == info.get('RLKeychainGroup') and
-                bool(info.get('RLKeychainGroup')), 'Shared Keychain group mismatch')
+        if unsigned_staging:
+            require(provider.get('RLKeychainGroup') == info.get('RLKeychainGroup') == '',
+                    'Unsigned staging must not declare a Keychain group')
+            for directory in (contents, extension):
+                require(not any(os.path.lexists(directory / name) for name in
+                                ('embedded.provisionprofile', '_CodeSignature')),
+                        'Unsigned staging must not contain provisioning or signature resources')
+        else:
+            require(provider.get('RLKeychainGroup') == info.get('RLKeychainGroup') and
+                    bool(info.get('RLKeychainGroup')), 'Shared Keychain group mismatch')
         binary = extension / 'MacOS/BimeronPacketTunnel'
         require(os.access(binary, os.X_OK), 'Packet Tunnel executable missing')
-        check_macho(binary.read_bytes())
+        check_macho(binary.read_bytes(), maximum_macos=13)
         nonempty(extension / 'Resources/bimeron.icns')
-        nonempty(extension / 'embedded.provisionprofile')
-        nonempty(contents / 'embedded.provisionprofile')
+        if not unsigned_staging:
+            nonempty(extension / 'embedded.provisionprofile')
+            nonempty(contents / 'embedded.provisionprofile')
+        if signed:
+            for path, metadata in ((app, info), (extension.parent, provider)):
+                data = subprocess.check_output(['codesign', '-d', '--entitlements', ':-', str(path)])
+                check_entitlements(metadata, plistlib.loads(data), info['RLKeychainGroup'])
         packet_core = resources / 'PacketTunnelCore'
         packet_manifest = json.loads((packet_core / 'manifest.json').read_text())
-        require(packet_manifest.get('revision') == '76ebf78c8c6296f5a92fa407c741a2dbadfb5a25'
+        require(isinstance(packet_manifest, dict), 'Packet Tunnel Core manifest must be a JSON object')
+        require(packet_manifest.get('product_version') == PRODUCT_VERSION
+                and packet_manifest.get('version') == '0.2.0-ne-dev'
+                and packet_manifest.get('go_version') == manifest.get('go_version')
+                and packet_manifest.get('provenance') == 'local-development-untrusted'
+                and packet_manifest.get('revision') == development_revision('76ebf78c8c6296f5a92fa407c741a2dbadfb5a25', local_revision)
                 and packet_manifest.get('production_shipping') is False,
                 'Invalid Packet Tunnel Core manifest')
+        check_provider_go(binary, packet_manifest['go_version'])
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
             nonempty(packet_core / name)
 
@@ -170,10 +261,31 @@ def check_bundle(app):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--signed-entitlements', action='store_true')
+    modes.add_argument('--unsigned-staging', action='store_true')
+    modes.add_argument('--provider-binary', action='store_true',
+                       help='Check a standalone Packet Tunnel executable rather than a bundle')
+    revisions = parser.add_mutually_exclusive_group()
+    revisions.add_argument('--local-core-revision')
+    revisions.add_argument('--intermediate-cli-revision')
     args = parser.parse_args()
     try:
-        check_bundle(args.app)
-    except (OSError, ValueError, UnicodeError, plistlib.InvalidFileException) as error:
+        if args.provider_binary:
+            require(args.local_core_revision is None and args.intermediate_cli_revision is None,
+                    'Standalone provider checks do not validate Core revisions')
+            require(os.access(args.app, os.X_OK), 'Packet Tunnel executable missing')
+            check_macho(args.app.read_bytes(), maximum_macos=13)
+            check_provider_go(args.app, GO_VERSION)
+            print(f'Packet Tunnel executable valid: {args.app}')
+            return 0
+        if args.intermediate_cli_revision is not None:
+            _check_bundle(args.app, args.intermediate_cli_revision, args.signed_entitlements, intermediate=True,
+                          unsigned_staging=args.unsigned_staging)
+        else:
+            check_bundle(args.app, local_revision=args.local_core_revision, signed=args.signed_entitlements,
+                         unsigned_staging=args.unsigned_staging)
+    except (OSError, ExpatError, subprocess.CalledProcessError, ValueError, UnicodeError, plistlib.InvalidFileException) as error:
         print(f'App bundle check failed: {error}', file=sys.stderr)
         return 1
     print(f'App bundle valid: {args.app}')

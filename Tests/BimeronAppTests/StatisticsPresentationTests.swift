@@ -67,6 +67,11 @@ struct StatisticsPresentationTests {
     }
 
     @Test func formattingUsesSelectedEnglishAndRussianLocales() {
+        #expect(StatisticsPresentation.bytes(0, locale: Locale(identifier: "en_US")) == "0 B")
+        let russianZeroLocale = Locale(identifier: "ru_RU")
+        #expect(StatisticsPresentation.bytes(0, locale: russianZeroLocale) == "0 Б")
+        #expect(StatisticsPresentation(snapshot: nil)
+            .compactTraffic(connected: false, locale: russianZeroLocale) == "↓ 0 Б   ↑ 0 Б")
         let english = Locale(identifier: "en")
         let russian = Locale(identifier: "ru")
         let englishBytes = StatisticsPresentation.bytes(1_500_000, locale: english)
@@ -100,4 +105,30 @@ struct StatisticsPresentationTests {
     private func makeStatistics() -> ConnectionStatistics {
         ConnectionStatistics(staleAfter: .seconds(10), historyLimit: 3, eventLimit: 0)
     }
+}
+
+@Test func sessionObservationsDropOldLatencyAndTrafficAfterLoss() throws {
+    var session = SessionObservations()
+    let identity = ConnectionStatistics.Identity(instance: "fixture", session: "one")
+    let counters = ConnectionStatistics.Counters(bytesUp: 42, bytesDown: 84)
+    let initial = session.observe(identity: identity, counters: counters,
+        details: .init(tcp: 3, udp: 0, dns: nil, routes: 4), endpoint: "fixture", at: .zero)
+    let request = try #require(initial)
+    #expect(session.details?.udp == 0)
+    _ = session.observe(identity: nil, counters: nil, details: nil, endpoint: nil, at: .seconds(1))
+    #expect(session.details == nil)
+    #expect(session.refreshLatency(at: .seconds(1)) == nil)
+    _ = session.observe(identity: identity, counters: counters, details: nil, endpoint: "fixture", at: .seconds(2))
+    session.complete(request, latency: .milliseconds(4), at: .seconds(3))
+    #expect(session.latency.state == .pending)
+    #expect(session.statistics.latest?.rate == nil)
+}
+
+@Test func delayedObservationCannotRestoreAnOldAttempt() {
+    var session = SessionObservations()
+    let current = ConnectionStatistics.Identity(instance: "fixture", session: "new")
+    _ = session.observe(identity: current, counters: nil, details: nil, endpoint: "new", at: .seconds(2))
+    _ = session.observe(identity: .init(instance: "fixture", session: "old"), counters: nil,
+                        details: nil, endpoint: "old", at: .seconds(1))
+    #expect(session.statistics.token?.identity == current)
 }

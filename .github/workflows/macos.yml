@@ -45,8 +45,10 @@ jobs:
           swift --version
       - name: Check acceptance fixtures
         run: python3 fixtures/acceptance/check.py
-      - name: Test bundle checker
-        run: python3 scripts/test-check-app-bundle.py
+      - name: Test bundle contents and macOS command exclusions
+        run: |
+          python3 scripts/test-check-app-bundle.py
+          python3 scripts/test-macos-command-exclusions.py
       - name: Test
         run: swift test
       - uses: actions/checkout@v4
@@ -57,10 +59,12 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.9'
+          go-version: '1.26.12'
           cache: false
       - name: Cache pinned Core dependencies
         working-directory: .core-source
+        env:
+          GOTOOLCHAIN: local
         run: go mod download
       - name: Build app with pinned development Core
         env:
@@ -79,6 +83,15 @@ jobs:
       - name: Build pinned Packet Tunnel and run native ABI smoke test
         working-directory: .packet-core-source
         env:
+          GOTOOLCHAIN: local
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+          CGO_CFLAGS: -mmacosx-version-min=13.0
+          CGO_CXXFLAGS: -mmacosx-version-min=13.0
+          CGO_LDFLAGS: -mmacosx-version-min=13.0
+          APPLE_BUILD_DIR: ${{ github.workspace }}/.packet-core-build
           APPLE_EXTENSION_KIND: app-extension
           BUNDLE_ID: com.noob-rp.bimeron
-        run: sh scripts/build-apple.sh
+        run: |
+          PATH="$GITHUB_WORKSPACE/scripts/provider-tools:$PATH" sh scripts/build-apple.sh
+          python3 "$GITHUB_WORKSPACE/scripts/check-app-bundle.py" --provider-binary \
+            "$APPLE_BUILD_DIR/BimeronCore.app/Contents/PlugIns/BimeronPacketTunnel.appex/Contents/MacOS/BimeronPacketTunnel"
