@@ -902,3 +902,11 @@
 "Hide value for %@" = "Hide value for %@";
 "Header protection key" = "Header protection key";
 "GeoData rules require database access by the tunnel extension." = "GeoData rules require database access by the tunnel extension.";
+"Move Bimeron to Applications and open it there." = "Move Bimeron to Applications and open it there.";
+"Checking the VPN extension…" = "Checking the VPN extension…";
+"Enable the Bimeron network extension before connecting." = "Enable the Bimeron network extension before connecting.";
+"Allow the Bimeron network extension in System Settings, then return to Bimeron." = "Allow the Bimeron network extension in System Settings, then return to Bimeron.";
+"Restart your Mac to finish installing the VPN extension." = "Restart your Mac to finish installing the VPN extension.";
+"Could not enable the VPN extension. Check permissions in System Settings and try again." = "Could not enable the VPN extension. Check permissions in System Settings and try again.";
+"Enable VPN extension" = "Enable VPN extension";
+"Cannot verify the VPN session. Retry after unlocking your Mac. If needed, remove only the disconnected Bimeron Direct VPN configuration in System Settings." = "Cannot verify the VPN session. Retry after unlocking your Mac. If needed, remove only the disconnected Bimeron Direct VPN configuration in System Settings.";

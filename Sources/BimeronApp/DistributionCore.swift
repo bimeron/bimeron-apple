@@ -11,9 +11,11 @@ enum DistributionCore {
         let executable = contents.appending(path: path)
         let seal = contents.appending(path: "_CodeSignature/CodeResources")
         let resources = try Data(contentsOf: seal)
+        let identifier = Bundle.main.bundleIdentifier == "com.noob-rp.bimeron.direct"
+            ? "com.noob-rp.bimeron.direct" : "com.noob-rp.bimeron"
         let signature = """
-            anchor apple generic and identifier "com.noob-rp.bimeron" and
-            entitlement["com.apple.application-identifier"] = "9K98XY9KHA.com.noob-rp.bimeron" and
+            anchor apple generic and identifier "\(identifier)" and
+            entitlement["com.apple.application-identifier"] = "9K98XY9KHA.\(identifier)" and
             (anchor apple or certificate leaf[subject.OU] = "9K98XY9KHA")
             """
         try validate(app, requirement: signature)

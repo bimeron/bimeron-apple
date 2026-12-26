@@ -48,6 +48,7 @@ jobs:
       - name: Test bundle contents and macOS command exclusions
         run: |
           python3 scripts/test-check-app-bundle.py
+          python3 scripts/test-direct.py
           python3 scripts/test-macos-command-exclusions.py
       - name: Test
         run: swift test

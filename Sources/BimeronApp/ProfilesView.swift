@@ -118,6 +118,17 @@ struct ProfilesView: View {
             }
             .padding(.top, 27)
 
+            if let activation = model.connection.systemTunnel, activation.phase != .ready {
+                HStack {
+                    Text(model.t(activation.phase.rawValue))
+                    Spacer()
+                    if activation.canRequest {
+                        Button(model.t("Enable VPN extension")) { activation.activate() }
+                            .disabled(model.connection.active || model.connection.busy)
+                    }
+                }
+            }
+
             HStack(spacing: 18) {
                 Image(systemName: "circle.fill")
                     .font(.caption)

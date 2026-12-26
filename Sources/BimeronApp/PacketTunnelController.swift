@@ -33,6 +33,7 @@ import Foundation
     private let verifiedPromptOwner: () -> ProviderPromptChannel.OwnerProof?
     private var activePromptChannel: ProviderPromptChannel?
 
+    private let systemAck: SystemTunnelAck?
     private let reader: TunnelAckReader
     private(set) var identity: TunnelIdentity?
     private(set) var cleanup: PacketTunnelCleanup?
@@ -58,10 +59,13 @@ import Foundation
     init(bundleID: String, reader: TunnelAckReader = .sharedGroup(),
          issueTicket: @escaping (String) throws -> Void = TunnelAckReader.issueTicket,
          verifiedPromptOwner: @escaping () -> ProviderPromptChannel.OwnerProof? = { nil }) {
-        self.issueTicket = issueTicket
+        let direct = Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String == "system-extension"
+        let ack = direct ? SystemTunnelAck() : nil
+        systemAck = ack
+        self.issueTicket = direct ? { _ in } : issueTicket
         self.verifiedPromptOwner = verifiedPromptOwner
         providerID = bundleID + ".packet"
-        self.reader = reader
+        self.reader = ack?.reader() ?? reader
     }
 
     private func matchingRecord() -> TunnelAck? {
@@ -173,6 +177,26 @@ import Foundation
         }
         guard matches.count <= 1 else { throw CocoaError(.validationMultipleErrors) }
         manager = matches.first
+        if let systemAck {
+            if let session = manager?.connection as? NETunnelProviderSession, let id = configurationID {
+                // Avoid waking a stopped provider every second once its final receipt is known.
+                if session.status != .disconnected || matchingRecord()?.state != .confirmed {
+                    systemAck.invalidate()
+                    let credential = try systemAck.credential(for: id)
+                    let reply = try await send(Data("ack-v1:".utf8) + credential.token, to: session)
+                    try Task.checkCancellation()
+                    guard generation == refreshGeneration else { throw CancellationError() }
+                    try systemAck.accept(reply, id: id, pending: credential.pending)
+                    if credential.pending, reply?.isEmpty == false {
+                        try PacketTunnelProfileStore.write("system-ack-" + id, credential.token)
+                    }
+                }
+            } else if manager == nil {
+                try systemAck.accept(nil, id: nil)
+            } else {
+                throw TunnelBarrierError.unconfirmed
+            }
+        }
         reachable = true
         state = Self.lifecycle(manager?.connection.status ?? .disconnected)
         _ = refreshProviderPromptChannel()
@@ -186,6 +210,9 @@ import Foundation
             }
         }
         profileName = manager?.localizedDescription
+        if systemAck != nil, let name = profileName, name.hasPrefix("Bimeron Direct — ") {
+            profileName = String(name.dropFirst("Bimeron Direct — ".count))
+        }
         reason = nil
         if let id = initialConfigurationID, configurationID == id,
            (manager?.connection.status == .disconnected || manager?.connection.status == .invalid),
@@ -243,6 +270,7 @@ import Foundation
         revokeDiagnostics()
         revokeProviderPromptChannel()
         statisticsGeneration += 1
+        systemAck?.invalidate()
         try await refresh()
         try deadline.check()
         if manager == nil, reader.hasStaleRecordWithoutManager() {
@@ -259,11 +287,13 @@ import Foundation
                 throw error
             }
             self.manager = nil
+            if systemAck != nil { PacketTunnelProfileStore.remove("system-ack-" + id) }
             try deadline.check()
         }
         if let target = stopTarget, target.identity != nil,
            manager?.connection.status == .disconnected,
            result(for: target.identity) != .confirmed {
+            guard systemAck == nil else { throw TunnelBarrierError.unconfirmed }
             do {
                 try await recover(expected: target, deadline: deadline)
             } catch {
@@ -299,7 +329,8 @@ import Foundation
         let oldID = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["profile_id"] as? String
         let id = oldID ?? UUID().uuidString
         try deadline.check()
-        try PacketTunnelProfileStore.write(id, profile.data)
+        let token = try systemAck?.credential(for: id, create: initial).token
+        if systemAck == nil { try PacketTunnelProfileStore.write(id, profile.data) }
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = providerID
         configuration.serverAddress = "Bimeron"
@@ -309,18 +340,19 @@ import Foundation
         }
         configuration.providerConfiguration = fields
         manager.protocolConfiguration = configuration
-        manager.localizedDescription = profile.name
+        manager.localizedDescription = systemAck == nil ? profile.name : "Bimeron Direct — " + profile.name
         manager.isEnabled = true
         do {
             try deadline.check()
             do { try await manager.saveToPreferences() }
             catch {
                 try deadline.check()
-                guard profile.name != "Bimeron" else { throw error }
+                guard systemAck == nil, profile.name != "Bimeron" else { throw error }
                 manager.localizedDescription = "Bimeron"
                 try await manager.saveToPreferences()
             }
         } catch {
+            if systemAck != nil, initial { PacketTunnelProfileStore.remove("system-ack-" + id) }
             PacketTunnelProfileStore.remove(id)
             throw error
         }
@@ -339,6 +371,7 @@ import Foundation
                 throw NEVPNError(.configurationInvalid)
             }
             var options = try reader.options(for: previous, initial: initial)
+            if let token { options["ack_token"] = token as NSData }
             options["profile_data"] = profile.data as NSData
             try deadline.check()
             guard session.status == .disconnected else { throw TunnelBarrierError.unconfirmed }
@@ -350,6 +383,7 @@ import Foundation
                                   sessionID: ObjectIdentifier(session))
             do {
                 try session.startTunnel(options: options)
+                systemAck?.invalidate()
             } catch {
                 revokeProviderPromptChannel()
                 revokeDiagnostics()
@@ -367,7 +401,7 @@ import Foundation
         stopping = nil
         cleanup = nil
         state = .connecting
-        profileName = manager.localizedDescription
+        profileName = systemAck == nil ? manager.localizedDescription : profile.name
         reason = nil
     }
 
@@ -401,6 +435,7 @@ import Foundation
         self.manager = nil
         initialConfigurationID = nil
         retiredProfiles = nil
+        if systemAck != nil { PacketTunnelProfileStore.remove("system-ack-" + id) }
         PacketTunnelProfileStore.remove(id)
         if reader.hasUnadmittedInitial(configurationID: id) {
             try reader.resetUnadmittedInitial(configurationID: id)
@@ -419,6 +454,10 @@ import Foundation
         }
         try await manager.removeFromPreferences()
         self.manager = nil
+        if let systemAck {
+            PacketTunnelProfileStore.remove("system-ack-" + expected.configurationID)
+            try systemAck.accept(nil, id: nil)
+        }
         if reader.hasStaleRecordWithoutManager() {
             try reader.resetStaleRecordWithoutManager()
         }

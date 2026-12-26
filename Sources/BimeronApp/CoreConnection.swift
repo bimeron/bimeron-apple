@@ -10,6 +10,7 @@ import Observation
     nonisolated static let revision = "baf3d0e1b061b6f1210b0d9aa040c9512fe646a1"
     private let recoveryFixture: (target: TunnelStopTarget, timeout: Duration, recover: @MainActor (TunnelStopTarget) async throws -> Void)?
     private let packetTunnel: PacketTunnelController?
+    let systemTunnel: SystemTunnelActivation?
     var usesPacketTunnel: Bool { packetTunnel != nil }
     private(set) var activeProfileID: UUID?
     private(set) var profileOwnership: VPNProfileOwnership?
@@ -41,6 +42,7 @@ import Observation
             self.dispatchedRetryTarget = expected
         }
     }
+    private static let systemRecovery = "Cannot verify the VPN session. Retry after unlocking your Mac. If needed, remove only the disconnected Bimeron Direct VPN configuration in System Settings."
     private var cleanupReasonKey: String?
     var recoveryReasonKey: String? {
         if command.pending && !busy {
@@ -106,7 +108,9 @@ import Observation
                            recover: @MainActor (TunnelStopTarget) async throws -> Void)? = nil) {
         self.recoveryFixture = recoveryFixture
         stopTarget = recoveryFixture?.target
-        packetTunnel = recoveryFixture == nil && Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String == "app-extension"
+        let kind = Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String
+        systemTunnel = recoveryFixture == nil && kind == "system-extension" ? SystemTunnelActivation(bundle: .main) : nil
+        packetTunnel = recoveryFixture == nil && (kind == "app-extension" || systemTunnel != nil)
             ? PacketTunnelController(bundleID: Bundle.main.bundleIdentifier ?? "com.noob-rp.bimeron") : nil
         self.launch = launch
         self.pause = pause
@@ -175,6 +179,7 @@ import Observation
     }
 
     var canStart: Bool {
+        if let systemTunnel, systemTunnel.phase != .ready || recoveryReasonKey != nil { return false }
         if usesPacketTunnel && (!reachable || state == .unknown || (recoveryReasonKey != nil && stopTarget?.identity == nil)) { return false }
         return !busy && (state == .unknown || ([.stopped, .failed].contains(state) && !active))
     }
@@ -272,7 +277,8 @@ import Observation
 
     func start(file: URL, libraryID: UUID, original: Data, prepared: Data,
                predecessor: TunnelIdentity?, deadline: ContinuousClock.Instant? = nil) async throws {
-        guard let packetTunnel, !busy, predecessor == nil || deadline != nil else {
+        guard systemTunnel == nil || systemTunnel?.phase == .ready,
+              let packetTunnel, !busy, predecessor == nil || deadline != nil else {
             throw TunnelBarrierError.unconfirmed
         }
         busy = true
@@ -437,6 +443,10 @@ import Observation
             cleanupReasonKey = blocker.reasonKey
             return
         }
+        if systemTunnel != nil, !active, let cleanup, cleanup != .confirmed {
+            cleanupReasonKey = Self.systemRecovery
+            return
+        }
         switch cleanup {
         case .unknown:
             cleanupReasonKey = "VPN cleanup could not be confirmed."
@@ -504,6 +514,9 @@ import Observation
                 activeProfileID = nil
                 profileOwnership = nil
                 reachable = false
+                if systemTunnel?.phase == .ready {
+                    cleanupReasonKey = Self.systemRecovery
+                }
                 state = .unknown
             }
         }
