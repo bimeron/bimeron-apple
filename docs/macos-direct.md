@@ -13,7 +13,7 @@ Use team `9K98XY9KHA` and two explicit identifiers.
 
 Both Developer ID profiles must authorize `packet-tunnel-provider-systemextension` and the selected Developer ID Application certificate. The signing Mac must hold its private key. Use Keychain Access to create a certificate signing request if the Account Holder needs to issue the certificate remotely. Only the public request and certificate need to travel. Do not revoke an existing certificate to work around an unrelated development signing error.
 
-Install the certificate, download both Developer ID provisioning profiles and configure a local profile with `xcrun notarytool store-credentials Bimeron`. Keep credentials out of build logs. Use an installed Go 1.26.12 toolchain and a local Core repository containing `ae9ce84c826adc337b9aed79b6cc60e49735b764` with dependencies already cached. The recipe uses a new output directory and leaves the running app and Core checkout alone.
+Install the certificate, download both Developer ID provisioning profiles and configure a local profile with `xcrun notarytool store-credentials Bimeron`. Keep credentials out of build logs. Use an installed Go 1.26.12 toolchain and a local Core repository with the tag and commit pinned in [CoreSource.swift](../Sources/BimeronApp/CoreSource.swift), including their ancestry. Cache Go dependencies before building. The recipe uses a new output directory and leaves the running app and Core checkout alone.
 
 ```sh
 export BIMERON_CORE_SOURCE=/path/to/bimeron-core
@@ -22,7 +22,7 @@ python3 scripts/test-direct.py
 python3 scripts/build-direct.py /path/to/new-stage --build 1 --unsigned-staging
 ```
 
-Staging checks the native bridge and a real Core handle stop without starting a VPN. It produces an explicitly unsigned disk image for inspection only. The pinned development component version labels remain visible. Review component provenance and release readiness before distributing.
+Staging checks the native bridge and a real Core handle stop without starting a VPN. It produces an explicitly unsigned disk image for inspection only. The CLI and provider use the same verified descendant of v0.6.0 as the app extension. Compare the CLI version and revision with Contents/Resources/PacketTunnelCore/manifest.json in the staged app. Both must report 0.6.0-dev and the full pinned SHA. Review component provenance and release readiness before distributing.
 
 ```sh
 export SIGN_IDENTITY=DEVELOPER_ID_APPLICATION_SHA1

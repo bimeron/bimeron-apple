@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
+from core_revision import REVISION, verify_provider, verify_source
 from direct.provider import adapt
 from go_toolchain import GO_VERSION
 
@@ -19,8 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 TEAM = '9K98XY9KHA'
 HOST = 'com.noob-rp.bimeron.direct'
 PACKET = HOST + '.packet'
-REVISION = 'ae9ce84c826adc337b9aed79b6cc60e49735b764'
-VERSION = '0.2.0-ne-dev'
 
 
 def run(*args, **kwargs):
@@ -70,13 +69,14 @@ def main():
             verify_profile(plistlib.loads(subprocess.check_output(['security', 'cms', '-D', '-i', path])), bundle, identity)
             profiles[bundle] = path
 
+    core_version = verify_source(os.environ['BIMERON_CORE_SOURCE'], REVISION)
     stage = output / 'image'
     stage.mkdir()
     (stage / 'Applications').symlink_to('/Applications')
     app = stage / 'Bimeron Direct.app'
     host = app / 'Contents'
     env = dict(os.environ, BUNDLE_ID=HOST, TEAM_ID=TEAM, APPLE_EXTENSION_KIND='system-extension',
-               BIMERON_STAGING_APP=str(app), BIMERON_VERSION=VERSION, GOTOOLCHAIN='local',
+               BIMERON_STAGING_APP=str(app), BIMERON_VERSION=core_version, GOTOOLCHAIN='local',
                GOPROXY='off', GOSUMDB='off', CGO_CFLAGS='-mmacosx-version-min=13.0',
                CGO_LDFLAGS='-mmacosx-version-min=13.0')
     for key in ('SIGN_IDENTITY', 'HOST_PROFILE', 'EXTENSION_PROFILE', 'APPLE_DEV_STOP_ACK',
@@ -85,7 +85,7 @@ def main():
     go = Path(shutil.which(env.get('BIMERON_GO', 'go'))).absolute()
     env.update(BIMERON_GO=str(go), PATH=str(go.parent) + os.pathsep + env['PATH'])
     require(subprocess.check_output([go, 'version'], env=env, text=True).split()[2] == GO_VERSION, 'Wrong Go version')
-    run('sh', 'scripts/build-app.sh', '--local-core-revision', REVISION, cwd=ROOT, env=env)
+    run('sh', 'scripts/build-app.sh', cwd=ROOT, env=env)
     build = output / 'provider'
     env['APPLE_BUILD_DIR'] = str(build)
     with tempfile.TemporaryDirectory() as work:
@@ -97,6 +97,7 @@ def main():
         archive.unlink()
         adapt(source)
         run('sh', 'scripts/build-apple.sh', cwd=source, env=env)
+        verify_provider(build, core_version, GO_VERSION)
         bridge = build / 'bridge'
         run('swiftc', '-swift-version', '5', '-parse-as-library', '-I', bridge,
             source / 'apple/PacketTunnel/StopAck.swift', ROOT / 'scripts/direct/SystemAckStore.swift',
@@ -114,7 +115,7 @@ def main():
     notices.mkdir()
     for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
         shutil.copy2(build / name, notices / name)
-    (notices / 'manifest.json').write_text(json.dumps(dict(product_version=version, version=VERSION,
+    (notices / 'manifest.json').write_text(json.dumps(dict(product_version=version, version=core_version,
         revision=REVISION, go_version=GO_VERSION, provenance='local-git-archive', production_shipping=False), indent=2) + '\n')
     signing = ['codesign', '--force', '--options', 'runtime', '--timestamp', '--sign', identity] if release else []
     if release:

@@ -41,7 +41,7 @@ It does not install, launch, or change an active VPN.
 For a single reviewed local Core commit, pass its full lowercase SHA explicitly.
 The signed builder forwards it to the CLI checkout, the provider archive and
 both package checks. The provider keeps the development stop acknowledgement
-flag and the `-dev` component version. This option does not change default pins.
+flag and the `-dev` component version. This option leaves the reviewed pin unchanged.
 
 ```sh
 python3 scripts/build-packet-tunnel-app.py --local-core-revision "$CORE_COMMIT"
@@ -54,14 +54,11 @@ They simulate signing, provisioning and native builds.
 
 ## Pins and limits
 
-The Packet Tunnel is built from clean archived Core source at
-`76ebf78c8c6296f5a92fa407c741a2dbadfb5a25`, including the resolver linker fix.
-Its revision is recorded under `Resources/PacketTunnelCore/manifest.json`.
-The CLI used for editor validation retains its independent existing pin at
-`baf3d0e1b061b6f1210b0d9aa040c9512fe646a1`. This is a development integration,
-not a production shipping artifact. Align these pins and publish a versioned,
-verified Core library artifact before release. The archived extension build does
-not embed Git metadata; use the bundle manifest for its source revision.
+Both components use [one reviewed revision](../Sources/BimeronApp/CoreSource.swift).
+Fetch the tag and its ancestry in the Core checkout. Run `python3 scripts/core_revision.py`
+to print the expected SHA. The provider manifest records it under
+`Resources/PacketTunnelCore/manifest.json`. The app and Core use independent versions.
+The development stop acknowledgement still requires a development Core version.
 
 GUI traffic counters come from the connected provider's status response. Logs
 currently show system lifecycle transitions; the provider event history is not

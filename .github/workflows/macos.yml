@@ -47,15 +47,20 @@ jobs:
         run: python3 fixtures/acceptance/check.py
       - name: Test bundle contents and macOS command exclusions
         run: |
+          python3 scripts/test-core-revision.py
           python3 scripts/test-check-app-bundle.py
           python3 scripts/test-direct.py
           python3 scripts/test-macos-command-exclusions.py
-      - name: Test
-        run: swift test
+      - name: Read the reviewed Core revision
+        id: core
+        run: |
+          revision=$(python3 scripts/core_revision.py)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: bimeron/bimeron-core
-          ref: baf3d0e1b061b6f1210b0d9aa040c9512fe646a1
+          ref: ${{ steps.core.outputs.revision }}
+          fetch-depth: 0
           path: .core-source
           persist-credentials: false
       - uses: actions/setup-go@v5
@@ -67,32 +72,22 @@ jobs:
         env:
           GOTOOLCHAIN: local
         run: go mod download
-      - name: Build app with pinned development Core
+      - name: Build and verify the host, CLI and packet tunnel from one Core checkout
         env:
           BIMERON_CORE_SOURCE: ${{ github.workspace }}/.core-source
-        run: sh scripts/build-app.sh
-      - name: Check bundle
         run: |
-          test -x dist/Bimeron.app/Contents/MacOS/Bimeron
-          python3 scripts/check-app-bundle.py dist/Bimeron.app
-      - uses: actions/checkout@v4
-        with:
-          repository: bimeron/bimeron-core
-          ref: 76ebf78c8c6296f5a92fa407c741a2dbadfb5a25
-          path: .packet-core-source
-          persist-credentials: false
-      - name: Build pinned Packet Tunnel and run native ABI smoke test
-        working-directory: .packet-core-source
+          staging=$(mktemp -d "$RUNNER_TEMP/bimeron.XXXXXXXX")
+          TMPDIR="$staging" python3 scripts/build-packet-tunnel-app.py --unsigned-staging
+          app=$(find "$staging" -name Bimeron.app -type d -print -quit)
+          test -x "$app/Contents/MacOS/Bimeron"
+          cli="$app/Contents/MacOS/bimeron-core"
+          "$cli" version
+          echo "BIMERON_A06_XRAY_CLI=$cli" >> "$GITHUB_ENV"
+          echo "BIMERON_CORE_EXECUTABLE=$cli" >> "$GITHUB_ENV"
+          echo "BIMERON_A11_GEO_CLI=$cli" >> "$GITHUB_ENV"
+      - name: Build and verify the unsigned direct image
         env:
-          GOTOOLCHAIN: local
-          MACOSX_DEPLOYMENT_TARGET: '13.0'
-          CGO_CFLAGS: -mmacosx-version-min=13.0
-          CGO_CXXFLAGS: -mmacosx-version-min=13.0
-          CGO_LDFLAGS: -mmacosx-version-min=13.0
-          APPLE_BUILD_DIR: ${{ github.workspace }}/.packet-core-build
-          APPLE_EXTENSION_KIND: app-extension
-          BUNDLE_ID: com.noob-rp.bimeron
-        run: |
-          PATH="$GITHUB_WORKSPACE/scripts/provider-tools:$PATH" sh scripts/build-apple.sh
-          python3 "$GITHUB_WORKSPACE/scripts/check-app-bundle.py" --provider-binary \
-            "$APPLE_BUILD_DIR/BimeronCore.app/Contents/PlugIns/BimeronPacketTunnel.appex/Contents/MacOS/BimeronPacketTunnel"
+          BIMERON_CORE_SOURCE: ${{ github.workspace }}/.core-source
+        run: python3 scripts/build-direct.py "$RUNNER_TEMP/bimeron-direct-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --build 1 --unsigned-staging
+      - name: Test
+        run: swift test

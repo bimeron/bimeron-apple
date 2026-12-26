@@ -1,4 +1,4 @@
-"""Adapt only the archived ae9ce84c system provider, never the source repository."""
+"""Adapt only the archived system provider, never the source repository."""
 from pathlib import Path
 
 

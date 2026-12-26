@@ -31,7 +31,7 @@ class BundleTests(unittest.TestCase):
         probe = patch.object(checker, 'check_provider_go', wraps=checker.check_provider_go)
         self.provider_probe = probe.start()
         self.addCleanup(probe.stop)
-        self.provider_probe.side_effect = lambda binary, expected: None
+        self.provider_probe.side_effect = lambda binary, expected, version: None
 
         self.temp = tempfile.TemporaryDirectory(prefix='bundle checks ')
         self.addCleanup(self.temp.cleanup)
@@ -64,8 +64,8 @@ class BundleTests(unittest.TestCase):
         (self.contents / 'MacOS/bimeron-detach').chmod(0o755)
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
             (self.install / name).write_text('synthetic notice')
-        self.manifest = dict(product_version='0.5.0', version='0.1.0-ba26-dev',
-                             revision='baf3d0e1b061b6f1210b0d9aa040c9512fe646a1', modified=False,
+        self.manifest = dict(product_version='0.5.0', version=checker.version_for(checker.REVISION),
+                             revision=checker.REVISION, modified=False,
                              platform='darwin', go_version='go1.26.12', production_shipping=False,
                              metadata_authenticated=False, provenance='local-development-untrusted',
                              sha256=hashlib.sha256(core.read_bytes()).hexdigest(),
@@ -183,7 +183,12 @@ class BundleTests(unittest.TestCase):
         with patch.object(checker.subprocess, 'check_output', return_value=f'{binary}: go1.26.9\n'):
             with self.assertRaisesRegex(ValueError, 'binary Go version mismatch'):
                 self.check()
-        with patch.object(checker.subprocess, 'check_output', return_value=f'{binary}: go1.26.12\n') as probe:
+        metadata = f'{binary}: go1.26.12\n'
+        with patch.object(checker.subprocess, 'check_output', return_value=metadata):
+            with self.assertRaisesRegex(ValueError, 'binary Core version mismatch'):
+                self.check()
+        metadata += f'\tbuild\t-ldflags="-X bimeron/core.Version={self.manifest["version"]}"\n'
+        with patch.object(checker.subprocess, 'check_output', return_value=metadata) as probe:
             self.check()
         self.assertEqual(probe.call_args.args[0][-2:], ['-m', str(binary)])
         self.assertEqual(probe.call_args.kwargs['env']['GOTOOLCHAIN'], 'local')
@@ -246,8 +251,8 @@ class BundleTests(unittest.TestCase):
         notices = self.contents / 'Resources/PacketTunnelCore'
         notices.mkdir()
         (notices / 'manifest.json').write_text(json.dumps(dict(
-            product_version='0.5.0', version='0.2.0-ne-dev', go_version='go1.26.12', provenance='local-development-untrusted',
-            revision='76ebf78c8c6296f5a92fa407c741a2dbadfb5a25', production_shipping=False)))
+            product_version='0.5.0', version=checker.version_for(checker.REVISION), go_version='go1.26.12', provenance='local-development-untrusted',
+            revision=checker.REVISION, production_shipping=False)))
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
             (notices / name).write_text('notice')
         return provider, info_path, binary
@@ -298,6 +303,7 @@ class BundleTests(unittest.TestCase):
             if args[:2] == ('sh', 'scripts/build-app.sh'):
                 self.assertEqual(list(args[2:]), options[:2])
                 self.manifest['revision'] = revision
+                self.manifest['version'] = checker.version_for(revision)
                 (self.install / 'manifest.json').write_text(json.dumps(self.manifest))
                 if unsigned:
                     app = Path(kwargs['env']['BIMERON_STAGING_APP'])
@@ -345,11 +351,14 @@ class BundleTests(unittest.TestCase):
                 for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
                     (build / name).write_text('fixture')
 
-        with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['builder'] + options), \
+        outputs.insert(1, revision)
+        with patch.object(builder, 'verify_provider') as bridge, \
+                patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['builder'] + options), \
                 patch.object(builder.shutil, 'which', return_value='../fixture/bin/go'), \
                 patch.object(builder.subprocess, 'check_output', side_effect=outputs), \
                 patch.object(builder, 'run', side_effect=simulate) as run, patch('builtins.print'):
             builder.main()
+            bridge.assert_called_once()
         if unsigned:
             self.addCleanup(shutil.rmtree, app.parent)
         mode = '--unsigned-staging' if unsigned else '--signed-entitlements'
@@ -369,6 +378,7 @@ class BundleTests(unittest.TestCase):
                 checker.check_bundle(self.app, local_revision=revision)
             manifest = json.loads(path.read_text())
             manifest['revision'] = revision
+            manifest['version'] = checker.version_for(revision)
             path.write_text(json.dumps(manifest))
         checker.check_bundle(self.app, local_revision=revision)
         with self.assertRaisesRegex(ValueError, 'manifest'):
