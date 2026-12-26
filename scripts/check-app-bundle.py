@@ -12,7 +12,7 @@ import subprocess
 import sys
 from xml.parsers.expat import ExpatError
 
-from core_revision import development_revision
+from core_revision import REVISION, development_revision, version_for
 from go_toolchain import GO_VERSION
 
 
@@ -136,12 +136,14 @@ def check_entitlements(info, signed, group):
             'Missing Packet Tunnel entitlement')
 
 
-def check_provider_go(binary, expected):
+def check_provider_go(binary, expected, version):
     env = dict(os.environ, GOTOOLCHAIN='local', GOPROXY='off', GOSUMDB='off')
     output = subprocess.check_output(
         [env.get('BIMERON_GO', 'go'), 'version', '-m', str(binary)], env=env, text=True)
     first_line = output.splitlines()[0] if output else ''
     require(first_line == f'{binary}: {expected}', 'Packet Tunnel binary Go version mismatch')
+    require(any(line.strip() == f'build\t-ldflags="-X bimeron/core.Version={version}"' for line in output.splitlines()),
+            'Packet Tunnel binary Core version mismatch')
 
 
 def check_bundle(app, *, local_revision=None, signed=False, unsigned_staging=False):
@@ -154,6 +156,8 @@ def _check_bundle(app, local_revision, signed, *, intermediate, unsigned_staging
     with (contents / 'Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
     require(isinstance(info, dict), 'Info.plist must be a dictionary')
+    revision = development_revision(local_revision)
+    version = version_for(revision)
     packet_tunnel = info.get('RLExtensionKind') == 'app-extension'
     if unsigned_staging:
         require(packet_tunnel and not signed and not intermediate, 'Expected unsigned Packet Tunnel staging')
@@ -182,8 +186,8 @@ def _check_bundle(app, local_revision, signed, *, intermediate, unsigned_staging
     manifest = json.loads((install / 'manifest.json').read_text())
     require(isinstance(manifest, dict), 'Core CLI manifest must be a JSON object')
     require(manifest.get('product_version') == PRODUCT_VERSION
-            and manifest.get('version') == '0.1.0-ba26-dev'
-            and manifest.get('revision') == development_revision('baf3d0e1b061b6f1210b0d9aa040c9512fe646a1', local_revision)
+            and manifest.get('version') == version
+            and manifest.get('revision') == revision
             and manifest.get('modified') is False and manifest.get('platform') == 'darwin'
             and manifest.get('go_version') == GO_VERSION
             and manifest.get('production_shipping') is False
@@ -247,13 +251,13 @@ def _check_bundle(app, local_revision, signed, *, intermediate, unsigned_staging
         packet_manifest = json.loads((packet_core / 'manifest.json').read_text())
         require(isinstance(packet_manifest, dict), 'Packet Tunnel Core manifest must be a JSON object')
         require(packet_manifest.get('product_version') == PRODUCT_VERSION
-                and packet_manifest.get('version') == '0.2.0-ne-dev'
+                and packet_manifest.get('version') == version
                 and packet_manifest.get('go_version') == manifest.get('go_version')
                 and packet_manifest.get('provenance') == 'local-development-untrusted'
-                and packet_manifest.get('revision') == development_revision('76ebf78c8c6296f5a92fa407c741a2dbadfb5a25', local_revision)
+                and packet_manifest.get('revision') == revision
                 and packet_manifest.get('production_shipping') is False,
                 'Invalid Packet Tunnel Core manifest')
-        check_provider_go(binary, packet_manifest['go_version'])
+        check_provider_go(binary, packet_manifest['go_version'], version)
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
             nonempty(packet_core / name)
 
@@ -276,7 +280,7 @@ def main():
                     'Standalone provider checks do not validate Core revisions')
             require(os.access(args.app, os.X_OK), 'Packet Tunnel executable missing')
             check_macho(args.app.read_bytes(), maximum_macos=13)
-            check_provider_go(args.app, GO_VERSION)
+            check_provider_go(args.app, GO_VERSION, version_for(REVISION))
             print(f'Packet Tunnel executable valid: {args.app}')
             return 0
         if args.intermediate_cli_revision is not None:

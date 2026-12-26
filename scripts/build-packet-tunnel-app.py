@@ -10,11 +10,9 @@ import shutil
 import subprocess
 import tempfile
 
-from core_revision import development_revision
+from core_revision import development_revision, verify_provider, verify_source
 from go_toolchain import GO_VERSION
 
-REVISION = '76ebf78c8c6296f5a92fa407c741a2dbadfb5a25'
-PACKET_VERSION = '0.2.0-ne-dev'
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -54,7 +52,7 @@ def main():
                         help='Verify an unsigned development package in a fresh temporary directory')
     args = parser.parse_args()
     try:
-        revision = development_revision(REVISION, args.local_core_revision)
+        revision = development_revision(args.local_core_revision)
     except ValueError as error:
         parser.error(str(error))
     options = ['--local-core-revision', revision] if args.local_core_revision else []
@@ -76,6 +74,7 @@ def main():
     if go_version != GO_VERSION:
         parser.error(f'{GO_VERSION} is required')
     source = Path(env['BIMERON_CORE_SOURCE']).resolve()
+    version = verify_source(source, revision)
     env.pop('BIMERON_STAGING_APP', None)
     if args.unsigned_staging:
         for key in ('TEAM_ID', 'SIGN_IDENTITY', 'HOST_PROFILE', 'EXTENSION_PROFILE'):
@@ -108,12 +107,13 @@ def main():
         build = Path(temporary) / 'build'
         # git archive intentionally excludes local modifications and repository credentials.
         provider_env = dict(env, APPLE_DEV_STOP_ACK='1', APPLE_BUILD_DIR=str(build),
-                            BIMERON_VERSION=PACKET_VERSION, MACOSX_DEPLOYMENT_TARGET='13.0')
+                            BIMERON_VERSION=version, MACOSX_DEPLOYMENT_TARGET='13.0')
         # The older Core recipe does not pass its deployment target to cgo's compiler.
         for key in ('CGO_CFLAGS', 'CGO_CXXFLAGS', 'CGO_LDFLAGS'):
             provider_env[key] = (env.get(key, '') + ' -mmacosx-version-min=13.0').strip()
         provider_env['PATH'] = str(ROOT / 'scripts/provider-tools') + os.pathsep + env['PATH']
         run('sh', 'scripts/build-apple.sh', cwd=checkout, env=provider_env)
+        verify_provider(build, version, go_version)
         extension = contents / 'PlugIns/BimeronPacketTunnel.appex'
         extension.parent.mkdir(exist_ok=True)
         shutil.copytree(build / 'BimeronCore.app/Contents/PlugIns/BimeronPacketTunnel.appex', extension)
@@ -151,7 +151,7 @@ def main():
         for name in ['LICENSE', 'THIRD_PARTY_NOTICES.txt']:
             shutil.copy2(build / name, notices / name)
         (notices / 'manifest.json').write_text(json.dumps({
-            'product_version': host['CFBundleShortVersionString'], 'version': PACKET_VERSION,
+            'product_version': host['CFBundleShortVersionString'], 'version': version,
             'go_version': go_version,
             'revision': revision, 'provenance': 'local-development-untrusted',
             'production_shipping': False,

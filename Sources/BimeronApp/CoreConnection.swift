@@ -7,7 +7,7 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class CoreConnection {
-    nonisolated static let revision = "baf3d0e1b061b6f1210b0d9aa040c9512fe646a1"
+    nonisolated static let revision = CoreSource.revision
     private let recoveryFixture: (target: TunnelStopTarget, timeout: Duration, recover: @MainActor (TunnelStopTarget) async throws -> Void)?
     private let packetTunnel: PacketTunnelController?
     var usesPacketTunnel: Bool { packetTunnel != nil }

@@ -9,11 +9,8 @@ import platform
 import subprocess
 import tempfile
 
-from core_revision import development_revision
+from core_revision import development_revision, verify_source
 from go_toolchain import GO_VERSION
-
-REVISION = 'baf3d0e1b061b6f1210b0d9aa040c9512fe646a1'
-VERSION = '0.1.0-ba26-dev'
 
 
 def run(*args, **kwargs):
@@ -29,7 +26,7 @@ def main():
     parser.add_argument('--local-core-revision')
     args = parser.parse_args()
     try:
-        revision = development_revision(REVISION, args.local_core_revision)
+        revision = development_revision(args.local_core_revision)
     except ValueError as error:
         parser.error(str(error))
     if platform.system() != 'Darwin' or platform.machine() not in ('arm64', 'x86_64'):
@@ -41,8 +38,7 @@ def main():
     if go_version != GO_VERSION:
         parser.error(f'{GO_VERSION} is required; supply an installed toolchain with --go')
     source, output = args.source.resolve(), args.output.resolve()
-    if run(args.git, '-C', str(source), 'rev-parse', revision + '^{commit}') != revision:
-        parser.error('requested source object unavailable')
+    version = verify_source(source, revision, args.git)
     output.mkdir(parents=True, exist_ok=True)
     binary = output / 'bimeron-core'
     with tempfile.TemporaryDirectory(prefix='bimeron-core-source-') as temporary:
@@ -50,14 +46,14 @@ def main():
         subprocess.run([args.git, 'clone', '--shared', '--no-checkout', '--no-hardlinks', str(source), str(checkout)], check=True)
         subprocess.run([args.git, '-C', str(checkout), 'checkout', '--detach', revision], check=True)
         subprocess.run([args.go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=true',
-                        '-ldflags=-buildid= -X bimeron/core.Version=' + VERSION,
+                        '-ldflags=-buildid= -X bimeron/core.Version=' + version,
                         '-o', str(binary), './cmd/bimeron'], cwd=checkout, env=env, check=True)
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
             (output / name).write_bytes((checkout / name).read_bytes())
     metadata = json.loads(run(str(binary), 'version'))
     if (metadata.get('revision') != revision or metadata.get('modified') is not False
             or metadata.get('platform') != 'darwin' or metadata.get('go_version') != go_version
-            or metadata.get('version') != VERSION or metadata.get('architecture') != env['GOARCH']):
+            or metadata.get('version') != version or metadata.get('architecture') != env['GOARCH']):
         raise SystemExit('built Core metadata does not match requested recipe')
     run(str(binary), 'capabilities')
     metadata.update(sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),

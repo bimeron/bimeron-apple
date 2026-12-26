@@ -32,7 +32,7 @@ private actor ConnectionFixture {
                                       "status": ["State": failedInactive ? "failed" : (stopping ? "stopping" : (connected ? "connected" : "disconnected")), "Session": session]]
         if failedInactive { response["status"] = ["State": "failed", "Session": session, "LastError": "old failure"] }
         if pinnedMetadata {
-            response["core"] = ["revision": "baf3d0e1b061b6f1210b0d9aa040c9512fe646a1", "modified": false, "platform": "darwin"]
+            response["core"] = ["revision": CoreConnection.revision, "modified": false, "platform": "darwin"]
         }
         if request.command == "start", let startError { response["error"] = startError }
         if request.command == "stop", failStop { response["error"] = "cleanup_failed" }

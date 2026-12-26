@@ -8,8 +8,8 @@ to macOS. No public update, installer or distribution signature is approved.
 | Payload | Version | License and third-party notices under Contents/Resources |
 | --- | --- | --- |
 | App and embedded .appex | 0.5.0 | See component notices below |
-| Bundled Core CLI | 0.1.0-ba26-dev | CoreInstall |
-| Packet Tunnel Core | 0.2.0-ne-dev | PacketTunnelCore |
+| Bundled Core CLI | 0.6.0-dev | CoreInstall |
+| Packet Tunnel Core | 0.6.0-dev | PacketTunnelCore |
 
 Keep LICENSE and THIRD_PARTY_NOTICES.txt from each pinned source unchanged.
 The CLI reports its own version. Product metadata identifies the containing
