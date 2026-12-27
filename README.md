@@ -41,9 +41,9 @@ and restored on launch.
 
 ## Profile editor (macOS)
 
-The editor follows the access-source contract in
-[bimeron-core at 6af5d72](https://github.com/bimeron/bimeron-core/tree/6af5d72bd7e1e98461e78f437509a1994f395fab/docs/CONF.MD)
-(October 30, 2026). Adding a key, clipboard suggestions, and `.conf` imports
+See the [profile editor guide](docs/PROFILE_EDITOR.md) for form behavior and
+[CoreSource.swift](Sources/BimeronApp/CoreSource.swift) for the reviewed Core revision.
+Adding a key, clipboard suggestions, and `.conf` imports
 recognize Shadowsocks/SSConf, SOCKS5, HTTP/HTTPS CONNECT, MASQUE, VLESS, VMess,
 Trojan, NaiveProxy HTTP/2 and HTTP/3, Hysteria2 (including `hy2://`), AnyTLS,
 SSH, and TUIC v5. Editor support does not establish connectivity for every protocol or transport.
@@ -76,8 +76,10 @@ cover every DoH, cached-DNS, or direct-IP connection.
 Local checks cover profile structure, source/scheme consistency, and basic
 network fields. They do not establish URI parameter validity, credential validity,
 transport compatibility, file accessibility by the selected backend, or connectivity.
-The tests exercise 23 public core example profiles, complete-link round trips,
-file-backed imports, file relocation, and the existing profile-library behavior.
+Tests cover Core example profiles, complete-link round trips, file-backed imports,
+file relocation, and profile-library behavior. See the
+[WireGuard document guide](docs/workstreams/A08-wireguard.md) for file-pair imports,
+editing, and verification limits.
 
 ## Build and run
 
