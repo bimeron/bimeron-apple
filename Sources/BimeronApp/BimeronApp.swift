@@ -70,14 +70,14 @@ import SwiftUI
     }
 
     private static let base: NSImage = {
-        let image = NSImage(contentsOf: Bundle.module.url(forResource: "menu-disconnected-44", withExtension: "png")!)!
+        let image = NSImage(contentsOf: Bundle.bimeronResources.url(forResource: "menu-disconnected-44", withExtension: "png")!)!
         image.size = NSSize(width: 18, height: 18)
         image.isTemplate = true
         return image
     }()
 
     private static let connected: NSImage = {
-        let image = NSImage(contentsOf: Bundle.module.url(forResource: "menu-connected-44", withExtension: "png")!)!
+        let image = NSImage(contentsOf: Bundle.bimeronResources.url(forResource: "menu-connected-44", withExtension: "png")!)!
         image.size = NSSize(width: 18, height: 18)
         image.isTemplate = true
         return image

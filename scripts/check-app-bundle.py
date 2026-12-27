@@ -205,7 +205,8 @@ def _check_bundle(app, local_revision, signed, *, intermediate, unsigned_staging
     require((bundle / 'ProductVersion.txt').read_text().strip() == PRODUCT_VERSION,
             'Product version resource mismatch')
     for path in (resources / 'bimeron.icns', bundle / 'bimeron.icns',
-                 bundle / 'blue-64.png', bundle / 'menu-disconnected-44.png'):
+                 bundle / 'blue-64.png', bundle / 'menu-disconnected-44.png',
+                 bundle / 'menu-connected-44.png'):
         nonempty(path)
     tables = [read_strings(bundle / language / 'Localizable.strings')
               for language in ('en.lproj', 'ru.lproj')]

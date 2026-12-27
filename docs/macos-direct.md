@@ -18,9 +18,12 @@ Install the certificate, download both Developer ID provisioning profiles and co
 ```sh
 export BIMERON_CORE_SOURCE=/path/to/bimeron-core
 export BIMERON_GO=/path/to/go1.26.12/bin/go
+python3 scripts/test-check-app-bundle.py
 python3 scripts/test-direct.py
 python3 scripts/build-direct.py /path/to/new-stage --build 1 --unsigned-staging
 ```
+
+The bundle tests launch a localization probe from a temporary macOS app after deleting its SwiftPM build directory. Before distribution, also launch the packaged app from the mounted image on a clean Mac and confirm the main window and menu icon appear.
 
 Staging checks the native bridge and a real Core handle stop without starting a VPN. It produces an explicitly unsigned disk image for inspection only. The CLI and provider use the same verified descendant of v0.6.0 as the app extension. Compare the CLI version and revision with Contents/Resources/PacketTunnelCore/manifest.json in the staged app. Both must report 0.6.0-dev and the full pinned SHA. Review component provenance and release readiness before distributing.
 

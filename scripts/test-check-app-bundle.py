@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic packaging checks; never build or launch an app."""
+"""Packaging checks with synthetic bundles and an isolated localization executable."""
 import importlib.util
 import hashlib
 import json
@@ -23,6 +23,44 @@ spec.loader.exec_module(checker)
 def macho_fixture(minimum):
     return struct.pack('<14I', 0xfeedfacf, 0x100000c, 0, 2, 1, 24, 0, 0,
                        0x32, 24, 1, minimum << 16, 26 << 16, 0)
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'macOS application bundle layout')
+class PackagedLocalizationTests(unittest.TestCase):
+    def test_launch_without_swiftpm_build_directory(self):
+        source = Path(__file__).resolve().parents[1] / 'Sources/BimeronApp'
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            contents = root / 'Bimeron Direct.app/Contents'
+            executable = contents / 'MacOS/Bimeron'
+            executable.parent.mkdir(parents=True)
+            (contents / 'Info.plist').write_bytes(plistlib.dumps(dict(
+                CFBundleExecutable='Bimeron', CFBundlePackageType='APPL',
+                CFBundleIdentifier='org.bimeron.resource-test')))
+            (contents / 'Resources').mkdir()
+
+            # Generate the real SwiftPM accessor, then remove its absolute fallback.
+            with tempfile.TemporaryDirectory() as package:
+                project = Path(package)
+                (project / 'Package.swift').write_text("""// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "Bimeron", defaultLocalization: "en", targets: [
+    .executableTarget(name: "BimeronApp", resources: [.process("Resources")])
+])
+""")
+                target = project / 'Sources/BimeronApp'
+                target.mkdir(parents=True)
+                shutil.copytree(source / 'Resources', target / 'Resources')
+                shutil.copy2(source / 'Localization.swift', target)
+                (target / 'main.swift').write_text('print(Localization.text("Settings", language: "ru"))')
+                subprocess.run(['swift', 'build', '--quiet'], cwd=project, check=True)
+                products = project / '.build/debug'
+                shutil.copy2(products / 'BimeronApp', executable)
+                bundle = 'Bimeron_BimeronApp.bundle'
+                shutil.copytree(products / bundle, contents / 'Resources' / bundle)
+            expected = checker.read_strings(source / 'Resources/ru.lproj/Localizable.strings')['Settings']
+            self.assertNotEqual(expected, 'Settings')
+            self.assertEqual(subprocess.check_output([executable], cwd=root, text=True).strip(), expected)
 
 
 class BundleTests(unittest.TestCase):
@@ -50,7 +88,8 @@ class BundleTests(unittest.TestCase):
         (self.contents / 'PkgInfo').write_bytes(b'APPL????')
         for relative in ('bimeron.icns', 'Bimeron_BimeronApp.bundle/bimeron.icns',
                          'Bimeron_BimeronApp.bundle/blue-64.png',
-                         'Bimeron_BimeronApp.bundle/menu-disconnected-44.png'):
+                         'Bimeron_BimeronApp.bundle/menu-disconnected-44.png',
+                         'Bimeron_BimeronApp.bundle/menu-connected-44.png'):
             path = self.contents / 'Resources' / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'synthetic resource')
@@ -449,7 +488,8 @@ class BundleTests(unittest.TestCase):
     def test_missing_packaged_files(self):
         for path in (self.executable, self.contents / 'Resources' / 'bimeron.icns',
                      self.resources / 'bimeron.icns', self.resources / 'blue-64.png',
-                     self.resources / 'menu-disconnected-44.png', self.strings('en'), self.strings('ru')):
+                     self.resources / 'menu-disconnected-44.png', self.resources / 'menu-connected-44.png',
+                     self.strings('en'), self.strings('ru')):
             with self.subTest(path=path):
                 data = path.read_bytes()
                 path.unlink()
