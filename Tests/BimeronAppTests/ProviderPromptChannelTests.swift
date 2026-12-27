@@ -97,38 +97,37 @@ struct ProviderPromptChannelTests {
         let pending = try Data(contentsOf: root.appending(path: "fixtures/provider-prompt-wire/ssh-pending.json"))
         var pollCount = 0
         var replies = 0
-        var onPoll: () -> Void = {}
-        var onReply: (Data) -> Void = { _ in Issue.record("Reply dispatched before poll completed") }
+        var onPoll: () throws -> Void = {}
+        let (frames, sender) = AsyncStream.makeStream(of: Data.self)
+        defer { sender.finish() }
         let channel = ProviderPromptChannel(scope: scope, isCurrentOwner: { true }, exchange: { frame in
             if frame.starts(with: Data("prompt_pending\n".utf8)) {
                 pollCount += 1
                 if pollCount == 2 {
-                    onPoll()
+                    try onPoll()
                     if pollFails { throw ProviderPromptChannel.Failure.unavailable }
                 }
                 return pollCount > 2 ? Data("null".utf8) : pending
             }
             replies += 1
-            if replies == 1 { onReply(frame) }
-            else { Issue.record("Reply dispatched more than once") }
+            if replies > 1 { Issue.record("Reply dispatched more than once") }
+            #expect(pollCount == 2)
+            sender.yield(frame)
             return Data("true".utf8)
         })
         try await channel.poll(guiAvailable: true)
         let item = try #require(channel.presentation.pending)
         guard case .ssh(let request) = item else { Issue.record("Missing SSH prompt"); return }
+        // Model an immediate answer independently of main actor scheduling delays.
+        let answeredAt = Date.now
         onPoll = {
-            do {
-                try channel.presentation.submit(request, answers: ["a", "b", "c", "d"], now: .now)
-            } catch { Issue.record(error) }
+            try channel.presentation.submit(request, answers: ["a", "b", "c", "d"], now: answeredAt)
         }
         defer { onPoll = {} }
-        let frame = try await withCheckedThrowingContinuation { continuation in
-            onReply = { continuation.resume(returning: $0) }
-            Task {
-                do { try await channel.poll(guiAvailable: true) }
-                catch { continuation.resume(throwing: error) }
-            }
-        }
+        try await channel.poll(guiAvailable: true)
+        var iterator = frames.makeAsyncIterator()
+        let received = await iterator.next()
+        let frame = try #require(received)
         #expect(frame.starts(with: Data("prompt_reply\n".utf8)))
         #expect(channel.presentation.pending == nil)
         #expect(channel.presentation.sshErrorCode == nil)

@@ -85,4 +85,5 @@ jobs:
           echo "BIMERON_CORE_EXECUTABLE=$cli" >> "$GITHUB_ENV"
           echo "BIMERON_A11_GEO_CLI=$cli" >> "$GITHUB_ENV"
       - name: Test
-        run: swift test
+        # AppKit rendering and deadline-sensitive fixtures share the main actor.
+        run: swift test --no-parallel

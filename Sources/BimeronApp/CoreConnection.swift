@@ -175,7 +175,8 @@ import Observation
     }
 
     var canStart: Bool {
-        if usesPacketTunnel && (!reachable || state == .unknown || (recoveryReasonKey != nil && stopTarget?.identity == nil)) { return false }
+        guard recoveryReasonKey == nil else { return false }
+        if usesPacketTunnel && (!reachable || state == .unknown) { return false }
         return !busy && (state == .unknown || ([.stopped, .failed].contains(state) && !active))
     }
     var canStop: Bool { !busy && active && ![.unknown, .starting, .stopping].contains(state) }

@@ -118,7 +118,11 @@ import Testing
     let model = AppModel(library: library, coreCLI: nil, defaults: settings.defaults, connection: connection)
     await model.load()
     #expect(model.profiles.first?.id == profile.id)
+    #expect(!connection.canStart)
     #expect(model.action(for: profile.id) == nil)
+    connection.observePacketCleanup(.confirmed, state: .stopped, active: false, reachable: true)
+    #expect(connection.canStart)
+    #expect(model.action(for: profile.id) == .connect(profile, nil))
 }
 
 @Test(arguments: [false, true])
