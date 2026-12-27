@@ -90,4 +90,5 @@ jobs:
           BIMERON_CORE_SOURCE: ${{ github.workspace }}/.core-source
         run: python3 scripts/build-direct.py "$RUNNER_TEMP/bimeron-direct-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --build 1 --unsigned-staging
       - name: Test
-        run: swift test
+        # AppKit rendering and deadline-sensitive fixtures share the main actor.
+        run: swift test --no-parallel
