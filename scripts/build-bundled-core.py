@@ -24,6 +24,7 @@ def main():
     parser.add_argument('--go', default='go')
     parser.add_argument('--git', default='git')
     parser.add_argument('--local-core-revision')
+    parser.add_argument('--universal2', action='store_true')
     args = parser.parse_args()
     try:
         revision = development_revision(args.local_core_revision)
@@ -45,9 +46,14 @@ def main():
         checkout = Path(temporary) / 'source'
         subprocess.run([args.git, 'clone', '--shared', '--no-checkout', '--no-hardlinks', str(source), str(checkout)], check=True)
         subprocess.run([args.git, '-C', str(checkout), 'checkout', '--detach', revision], check=True)
-        subprocess.run([args.go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=true',
-                        '-ldflags=-buildid= -X bimeron/core.Version=' + version,
-                        '-o', str(binary), './cmd/bimeron'], cwd=checkout, env=env, check=True)
+        command = [args.go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=true',
+                   '-ldflags=-buildid= -X bimeron/core.Version=' + version, '-o']
+        subprocess.run([*command, binary, './cmd/bimeron'], cwd=checkout, env=env, check=True)
+        if args.universal2:
+            other = 'amd64' if env['GOARCH'] == 'arm64' else 'arm64'
+            extra = Path(temporary) / 'other-core'
+            subprocess.run([*command, extra, './cmd/bimeron'], cwd=checkout, env=dict(env, GOARCH=other), check=True)
+            run('lipo', '-create', binary, extra, '-output', binary)
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
             (output / name).write_bytes((checkout / name).read_bytes())
     metadata = json.loads(run(str(binary), 'version'))
@@ -56,6 +62,8 @@ def main():
             or metadata.get('version') != version or metadata.get('architecture') != env['GOARCH']):
         raise SystemExit('built Core metadata does not match requested recipe')
     run(str(binary), 'capabilities')
+    if args.universal2:
+        metadata.update(architecture='universal2', architectures=['arm64', 'x86_64'])
     metadata.update(sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                     provenance='local-development-untrusted', production_shipping=False,
                     metadata_authenticated=False)

@@ -85,10 +85,10 @@ jobs:
           echo "BIMERON_A06_XRAY_CLI=$cli" >> "$GITHUB_ENV"
           echo "BIMERON_CORE_EXECUTABLE=$cli" >> "$GITHUB_ENV"
           echo "BIMERON_A11_GEO_CLI=$cli" >> "$GITHUB_ENV"
-      - name: Build and verify the unsigned direct image
+      - name: Build and verify the unsigned Universal 2 direct image
         env:
           BIMERON_CORE_SOURCE: ${{ github.workspace }}/.core-source
-        run: python3 scripts/build-direct.py "$RUNNER_TEMP/bimeron-direct-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --build 1 --unsigned-staging
+        run: python3 scripts/build-direct.py "$RUNNER_TEMP/bimeron-direct-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --build 1 --unsigned-staging --universal2
       - name: Test
         # AppKit rendering and deadline-sensitive fixtures share the main actor.
         run: swift test --no-parallel

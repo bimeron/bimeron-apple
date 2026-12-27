@@ -3,7 +3,10 @@
 import datetime
 import hashlib
 import runpy
+import tempfile
 import unittest
+from unittest.mock import patch
+from direct import release
 from pathlib import Path
 
 recipe = runpy.run_path(str(Path(__file__).with_name('build-direct.py')))
@@ -43,6 +46,92 @@ class DirectSigning(unittest.TestCase):
             del item['Entitlements'][key]
             with self.assertRaises(SystemExit):
                 verify(item, host, fingerprint)
+
+
+class ReleaseChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.image = Path(temp.name) / 'submission-example.dmg'
+        self.image.write_bytes(b'fixture')
+        self.item = dict(name=self.image.name, id='43211234-1234-1234-1234-123456789abc', status='Accepted')
+
+    def test_exact_slot_certificate_without_keychain_enumeration(self):
+        config = dict(ykman='ykman', SIGN_IDENTITY=fingerprint, sha256=hashlib.sha256(b'fixture').hexdigest().upper())
+        with patch.object(release.subprocess, 'check_output', return_value=b'fixture') as export:
+            release.verify_token(config)
+            self.assertEqual(export.call_args.args[0][-2:], ['9c', '-'])
+            for field in ('SIGN_IDENTITY', 'sha256'):
+                with self.assertRaises(SystemExit):
+                    release.verify_token(dict(config, **{field: '0' * len(config[field])}))
+
+    @patch.object(release, 'notary')
+    def test_interrupted_wait_reuses_id_and_checks_image(self, apple):
+        apple.side_effect = [self.item, TimeoutError(), self.item]
+        with self.assertRaises(TimeoutError):
+            release.notarize(self.image, 'profile', False)
+        release.notarize(self.image, 'profile', True)
+        self.image.write_bytes(b'changed')
+        with self.assertRaises(SystemExit):
+            release.notarize(self.image, 'profile', True)
+        self.assertEqual([call.args[1] for call in apple.call_args_list], ['submit', 'wait', 'wait'])
+
+    @patch.object(release, 'notary')
+    def test_lost_submit_response_requires_unique_history_and_acceptance(self, apple):
+        apple.side_effect = [TimeoutError(), dict(history=[]), dict(history=[self.item, self.item]),
+                             dict(history=[dict(self.item, name='another.dmg'), self.item]),
+                             dict(self.item, status='Invalid')]
+        with self.assertRaises(TimeoutError):
+            release.notarize(self.image, 'profile', False)
+        with self.assertRaises(FileExistsError):
+            release.notarize(self.image, 'profile', False)
+        for _ in range(3):
+            with self.assertRaises(SystemExit):
+                release.notarize(self.image, 'profile', True)
+        self.assertEqual([call.args[1] for call in apple.call_args_list],
+                         ['submit', 'history', 'history', 'history', 'wait'])
+
+    @patch.object(release, 'run')
+    @patch.object(release, 'notary')
+    def test_gatekeeper_failure_leaves_only_the_submitted_image(self, apple, command):
+        config = dict(version='0.5.0', NOTARY_PROFILE='profile')
+        apple.return_value = self.item
+        command.side_effect = [None, None, SystemExit('Gatekeeper rejected')]
+        final = self.image.parent / 'Bimeron-0.5.0.dmg'
+        with self.assertRaises(SystemExit):
+            release.finish(self.image, config, False, self.fail)
+        self.assertFalse(final.exists())
+        self.assertEqual(self.image.read_bytes(), b'fixture')
+        command.side_effect = None
+        release.finish(self.image, config, True, lambda path, final: self.assertTrue(final and path.is_file()))
+        self.assertEqual(final.with_suffix('.dmg.sha256').read_text(),
+                         f'{hashlib.sha256(b"fixture").hexdigest()}  {final.name}\n')
+        self.assertEqual([call.args[1] for call in apple.call_args_list], ['submit', 'wait', 'wait'])
+
+    def test_unexpected_thin_binary_in_resources_blocks_release(self):
+        app = self.image.parent
+        for name in ('MacOS/Bimeron', 'MacOS/bimeron-core', 'MacOS/bimeron-detach',
+                     'Library/SystemExtensions/BimeronPacketTunnel', 'Resources/extra'):
+            path = app / 'Contents' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bytes.fromhex('cffaedfe'))
+
+        def arches(command, **kwargs):
+            return 'arm64' if command[-1].name == 'extra' else 'arm64 x86_64'
+
+        with patch.object(release.subprocess, 'check_output', side_effect=arches):
+            with self.assertRaisesRegex(SystemExit, 'Resources/extra'):
+                release.verify_universal(app)
+            (app / 'Contents/Resources/extra').unlink()
+            release.verify_universal(app)
+
+    def test_packaged_probe_requires_arch_specific_success(self):
+        with patch.object(release.subprocess, 'run') as command:
+            command.return_value.returncode = 0
+            command.return_value.stdout = 'resources arm64'
+            with self.assertRaises(SystemExit):
+                release.smoke(self.image.parent, False)
+            self.assertEqual(command.call_count, 2)
 
 
 if __name__ == '__main__':

@@ -99,21 +99,60 @@ func localXrayBundledCLIAdmitsSyntheticRecord() async throws {
     #expect(throws: XrayAdmissionError.unavailable) { try DistributionCore.validate(in: app) }
 }
 
+@Test func directCoreRequiresBothSealedManifestAndWholeFileDigest() throws {
+    let digest = String(repeating: "a", count: 64)
+    let manifest = Data("""
+        {"sha256":"\(digest)","detach_sha256":"","revision":"","production_shipping":false,
+         "provenance":"local-development-untrusted","version":"0.6.0-dev"}
+        """.utf8)
+    let seal = Data(SHA256.hash(data: manifest))
+    try DistributionCore.checkManifest(manifest, sealedHash: seal, coreDigest: digest)
+    #expect(throws: XrayAdmissionError.unavailable) {
+        try DistributionCore.checkManifest(manifest, sealedHash: seal, coreDigest: String(repeating: "b", count: 64))
+    }
+    #expect(throws: XrayAdmissionError.unavailable) {
+        try DistributionCore.checkManifest(manifest + Data(" ".utf8), sealedHash: seal, coreDigest: digest)
+    }
+    let invalid = Data("{}".utf8)
+    #expect(throws: XrayAdmissionError.unavailable) {
+        try DistributionCore.checkManifest(invalid, sealedHash: Data(SHA256.hash(data: invalid)), coreDigest: digest)
+    }
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["BIMERON_TEST_SIGNED_APP"] != nil))
 func localXrayChecksResignedDistributionCore() throws {
     let path = try #require(ProcessInfo.processInfo.environment["BIMERON_TEST_SIGNED_APP"])
     let app = URL(fileURLWithPath: path)
-    try DistributionCore.validate(in: app)
+    let direct = Bundle(url: app)?.bundleIdentifier == "com.noob-rp.bimeron.direct"
+    try DistributionCore.validate(in: app, direct: direct)
     let copy = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".app")
     defer { try? FileManager.default.removeItem(at: copy) }
     try FileManager.default.copyItem(at: app, to: copy)
     let cli = copy.appending(path: "Contents/MacOS/bimeron-core")
+    if direct {
+        let manifest = copy.appending(path: "Contents/Resources/CoreInstall/manifest.json")
+        let data = try Data(contentsOf: manifest)
+        try (data + Data(" ".utf8)).write(to: manifest)
+        #expect(throws: XrayAdmissionError.unavailable) { try DistributionCore.validate(in: copy, direct: true) }
+        try data.write(to: manifest)
+        try DistributionCore.validate(in: copy, direct: true)
+    }
     let original = try Data(contentsOf: cli)
+    if direct, original.starts(with: [0xca, 0xfe, 0xba, 0xbe]) {
+        // The arm64 slice retains its valid signature and the original nested cdhash.
+        let thin = Process()
+        thin.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
+        thin.arguments = [cli.path, "-thin", "arm64", "-output", cli.path]
+        try thin.run()
+        thin.waitUntilExit()
+        try #require(thin.terminationStatus == 0)
+        #expect(throws: XrayAdmissionError.unavailable) { try DistributionCore.validate(in: copy, direct: true) }
+    }
     var modified = original
     modified[modified.count / 2] ^= 1
     try modified.write(to: cli)
-    #expect(throws: XrayAdmissionError.unavailable) { try DistributionCore.validate(in: copy) }
+    #expect(throws: XrayAdmissionError.unavailable) { try DistributionCore.validate(in: copy, direct: direct) }
     try FileManager.default.removeItem(at: cli)
     try FileManager.default.copyItem(at: copy.appending(path: "Contents/MacOS/bimeron-detach"), to: cli)
-    #expect(throws: XrayAdmissionError.unavailable) { try DistributionCore.validate(in: copy) }
+    #expect(throws: XrayAdmissionError.unavailable) { try DistributionCore.validate(in: copy, direct: direct) }
 }

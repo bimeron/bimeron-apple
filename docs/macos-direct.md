@@ -1,6 +1,30 @@
 # Direct macOS distribution
 
-Issue [#101](https://github.com/bimeron/bimeron-apple/issues/101) covers a separate Developer ID channel. The existing App Store and development recipes still use the app extension. The direct recipe builds for the native architecture and macOS 14 or later. Increment the integer build number for every replacement.
+Issue [#101](https://github.com/bimeron/bimeron-apple/issues/101) covers a separate Developer ID channel. The existing App Store and development recipes still use the app extension. The direct recipe targets macOS 14 or later. Releases always include arm64 and x86_64. Unsigned staging defaults to the native architecture. Increment the integer build number for every replacement.
+
+## Release on the configured Mac
+
+From the Apple project root, run one command after release authorization.
+
+```sh
+python3 scripts/build-direct.py --release
+```
+
+Insert the configured YubiKey before starting. Enter the PIN only in the macOS prompt and touch the key when required. Never send a PIN to an agent, command, file or environment variable. The script reads only the public PIV 9C certificate with ykman. It matches both configured fingerprints against the local DER and the token, even when Keychain lists no identities. Only the exact SHA-1 is passed to codesign. Failed checks stop the build.
+
+For 0.5.0 build 3 the configured output is `~/Downloads/Bimeron-Direct-0.5.0-3/Bimeron-0.5.0.dmg` and its `.dmg.sha256` sidecar. Distribute only after successful completion. The output directory must be new. No upload to a release site or App Store Connect is performed.
+
+### Agent handoff and recovery
+
+1. Use `python3 scripts/build-direct.py --preflight` for a key-free check of local files, profiles, toolchain, Core ancestry and Rosetta. This does not sign, submit, or test the token or notary credentials. Keep the existing private configuration. Do not print it or run a normal GUI launch on an active VPN.
+2. On release, the recipe signs inside out and seals the entire signed CLI digest in the host manifest. It verifies the signed image, profiles, signatures and every Mach-O on the mounted volume. Both host slices load localization and menu icons before AppDelegate starts. Each runs DistributionCore validation and LocalXrayAdmission with a temporary synthetic record, then a separate copy with a thinned CLI must fail validation. No VPN, saved profiles or normal window are used. A crash, timeout or wrong result blocks submission.
+3. If interrupted after `submission.json` appears, keep the directory and run the following command. It never submits. The journal binds the unique upload name and SHA-256 to Apple's ID. If the ID was lost, exactly one matching name in notary history is required. On missing or ambiguous history, wait for the record or investigate with the release owner. Never delete the journal or start a second submission.
+
+```sh
+python3 scripts/build-direct.py --resume ~/Downloads/Bimeron-Direct-0.5.0-3
+```
+
+4. Only Accepted proceeds to staple a fresh copy. The script validates the ticket, Gatekeeper on the DMG and mounted app, signatures, profiles and architecture coverage before creating the final file and checksum. Preserve the submitted image for recovery. If a failure occurred before the journal was created, retain the failed directory under another name for diagnosis before rebuilding.
 
 ## Signing prerequisites
 
@@ -13,29 +37,29 @@ Use team `9K98XY9KHA` and two explicit identifiers.
 
 Both Developer ID profiles must authorize `packet-tunnel-provider-systemextension` and the selected Developer ID Application certificate. The signing Mac must hold its private key. Use Keychain Access to create a certificate signing request if the Account Holder needs to issue the certificate remotely. Only the public request and certificate need to travel. Do not revoke an existing certificate to work around an unrelated development signing error.
 
-Install the certificate, download both Developer ID provisioning profiles and configure a local profile with `xcrun notarytool store-credentials Bimeron`. Keep credentials out of build logs. Use an installed Go 1.26.12 toolchain and a local Core repository with the tag and commit pinned in [CoreSource.swift](../Sources/BimeronApp/CoreSource.swift), including their ancestry. Cache Go dependencies before building. The recipe uses a new output directory and leaves the running app and Core checkout alone.
+Configure the Keychain profile with `xcrun notarytool store-credentials Bimeron`. The signing Mac needs Xcode, Rosetta, ykman (also bundled with YubiKey Manager), Go 1.26.12, cached Go dependencies and a local Core repository containing the tag, revision and ancestry in [CoreSource.swift](../Sources/BimeronApp/CoreSource.swift).
+
+Keep `~/.config/bimeron/direct.json` owned by the operator with mode 0600. The configured Mac keeps a private bare Core copy, profiles and public certificate under `~/.config/bimeron/direct/`. The JSON contains only the following non-secret settings.
+
+| Fields | Values |
+| --- | --- |
+| `version`, `build`, `output` | Product version string, integer build number, existing parent directory |
+| `BIMERON_CORE_SOURCE`, `BIMERON_GO`, `ykman` | Repository and executable paths |
+| `HOST_PROFILE`, `EXTENSION_PROFILE`, `certificate` | Developer ID profiles and public DER paths |
+| `SIGN_IDENTITY`, `sha256` | Approved DER SHA-1 and SHA-256 as uppercase hex without separators |
+| `NOTARY_PROFILE` | Keychain alias, normally `Bimeron` |
+
+## Key-free staging
 
 ```sh
 export BIMERON_CORE_SOURCE=/path/to/bimeron-core
 export BIMERON_GO=/path/to/go1.26.12/bin/go
 python3 scripts/test-check-app-bundle.py
 python3 scripts/test-direct.py
-python3 scripts/build-direct.py /path/to/new-stage --build 1 --unsigned-staging
+python3 scripts/build-direct.py /path/to/new-stage --build 3 --universal2 --unsigned-staging
 ```
 
-The bundle tests launch a localization probe from a temporary macOS app after deleting its SwiftPM build directory. Before distribution, also launch the packaged app from the mounted image on a clean Mac and confirm the main window and menu icon appear.
-
-Staging checks the native bridge and a real Core handle stop without starting a VPN. It produces an explicitly unsigned disk image for inspection only. The CLI and provider use the same verified descendant of v0.6.0 as the app extension. Compare the CLI version and revision with Contents/Resources/PacketTunnelCore/manifest.json in the staged app. Both must report 0.6.0-dev and the full pinned SHA. Review component provenance and release readiness before distributing.
-
-```sh
-export SIGN_IDENTITY=DEVELOPER_ID_APPLICATION_SHA1
-export HOST_PROFILE=/path/to/host.provisionprofile
-export EXTENSION_PROFILE=/path/to/packet.provisionprofile
-export NOTARY_PROFILE=Bimeron
-python3 scripts/build-direct.py /path/to/new-release --build 1
-```
-
-Release builds check the identity and profiles, sign nested executables first with hardened runtime and timestamps, create and sign the disk image, submit it to Apple for notarization and require acceptance, stapling and Gatekeeper checks. A failed command leaves intermediate files for diagnosis. Never distribute an intermediate file. The script does not publish artifacts or modify App Store Connect.
+CI runs these tests and the Universal 2 staging build. Staging checks the native bridge and stop path, both provider slices, every packaged Mach-O and both host resource probes. It creates an unsigned image for inspection only. Signed admission requires a signed host. Test the main window and menu icon separately on a clean Mac.
 
 ## Installation and verification
 
