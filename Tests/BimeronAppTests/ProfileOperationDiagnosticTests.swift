@@ -150,7 +150,7 @@ import BimeronModel
     }
 
     @Test(arguments: ["add", "input", "import", "inputFile"])
-    func localOperationsPreserveExistingPreCancelledBehavior(mode: String) async throws {
+    func preCancelledLocalOperationsLeaveLibraryUnchanged(mode: String) async throws {
         let root = try root()
         defer { try? FileManager.default.removeItem(at: root) }
         let settings = try IsolatedAppSettings()
@@ -170,9 +170,11 @@ import BimeronModel
                 return model.selectedID != nil
             }
         }
-        #expect(await task.value)
-        _ = try pair(model, kind: mode == "add" || mode == "input" ? .profileAdd : .profileImport, outcome: .success)
-        #expect(model.profiles.count == 1)
+        #expect(await task.value == false)
+        _ = try pair(model, kind: mode == "add" || mode == "input" ? .profileAdd : .profileImport, outcome: .cancelled)
+        await model.load()
+        #expect(model.profiles.isEmpty)
+        #expect(try Data(contentsOf: source) == Data(document.text.utf8))
     }
 
     @Test func busyCreateDoesNotStartAnotherAttempt() async throws {

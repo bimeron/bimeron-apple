@@ -1,13 +1,55 @@
 import AppKit
 import BimeronDaemon
+import BimeronModel
 import BimeronStatistics
 import CryptoKit
 import Foundation
 import Observation
 
 @MainActor @Observable final class CoreConnection {
-    nonisolated static let revision = "baf3d0e1b061b6f1210b0d9aa040c9512fe646a1"
+    nonisolated static let revision = CoreSource.revision
+    private let recoveryFixture: (target: TunnelStopTarget, timeout: Duration, recover: @MainActor (TunnelStopTarget) async throws -> Void)?
     private let packetTunnel: PacketTunnelController?
+    var usesPacketTunnel: Bool { packetTunnel != nil }
+    private(set) var activeProfileID: UUID?
+    private(set) var profileOwnership: VPNProfileOwnership?
+    private(set) var identity: TunnelIdentity?
+    private(set) var stopTarget: TunnelStopTarget?
+    private(set) var recoverySnapshot: RecoveryPresentation.Reply?
+    private var observedRetryTarget: PacketTunnelRetryTarget?
+    private var dispatchedRetryTarget: PacketTunnelRetryTarget?
+    private var retryInFlight = false
+
+    var retryTarget: PacketTunnelRetryTarget? {
+        guard !busy, !refreshing, !command.pending, !retryInFlight, let target = observedRetryTarget,
+              target != dispatchedRetryTarget, target.deadline > .now,
+              target.tunnel == identity, state == .connected else { return nil }
+        return target
+    }
+
+    var canRetryNow: Bool { retryTarget != nil }
+
+    func retryNow(expected: PacketTunnelRetryTarget, onDispatch: () throws -> Void) async throws {
+        guard !refreshing, let packetTunnel, retryTarget == expected else { throw TunnelBarrierError.unconfirmed }
+        retryInFlight = true
+        defer { retryInFlight = false }
+        let generation = tunnelGeneration
+        try await packetTunnel.retryNow(expected: expected) { [self] in
+            !busy && !command.pending && generation == tunnelGeneration && identity == expected.tunnel
+        } onDispatch: {
+            try onDispatch()
+            self.dispatchedRetryTarget = expected
+        }
+    }
+    private var cleanupReasonKey: String?
+    var recoveryReasonKey: String? {
+        if command.pending && !busy {
+            return "The VPN operation has an unknown outcome. Reopen Bimeron if it does not finish."
+        }
+        return cleanupReasonKey
+    }
+    private let command = TunnelCommand()
+    private var tunnelGeneration = 0
     private let client: DaemonClient
     private(set) var state: LifecycleState = .unknown
     private(set) var busy = false
@@ -26,6 +68,32 @@ import Observation
     private(set) var reason: String?
     private(set) var journal: [LogEntry] = []
     private(set) var statistics: ConnectionStatistics?
+    private(set) var providerDiagnosticsSession: VPNDiagnosticsSession?
+    private(set) var providerLatency: ProviderLatencyWire?
+    private(set) var providerPromptChannel: ProviderPromptChannel?
+
+    private var networkInterfaceObservation: NetworkInterfaceSnapshot?
+
+    func confirmedNetworkInterface(for libraryID: UUID) -> String? {
+        guard reachable, active, !busy, state == .connected, recoveryReasonKey == nil,
+              let ownership = profileOwnership, let identity, ownership.identity == identity,
+              packetTunnel?.isConnected(to: identity) == true else { return nil }
+        return networkInterfaceObservation?.confirmedName(for: libraryID, ownership: ownership)
+    }
+
+    private let menuEndpointLifetime = TrayEndpointLifetime()
+    var menuEndpoint: String? {
+        guard state == .connected, active, reachable, !busy, recoveryReasonKey == nil,
+              let observation = menuEndpointLifetime.current, observation.owner == identity,
+              packetTunnel?.isConnected(to: observation.owner) == true else { return nil }
+        return observation.address
+    }
+    private var packetObservations = SessionObservations()
+    var statisticsDetails: SessionObservations.Details? {
+        state == .connected && statistics?.latest != nil ? packetObservations.details : nil
+    }
+    func clearJournal() { journal.removeAll() }
+
     private var eventInstance: String?
     private var cursor: UInt64 = 0
     private var statisticsAdapter: DaemonStatisticsAdapter?
@@ -33,8 +101,12 @@ import Observation
     init(client: DaemonClient = DaemonClient(expectedRevision: CoreConnection.revision),
          launch: @escaping @Sendable () async throws -> Void = { try await CoreLauncher.launch() },
          waitAttempts: Int = 20,
-         pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) }) {
-        packetTunnel = Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String == "app-extension"
+         pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) },
+         recoveryFixture: (target: TunnelStopTarget, timeout: Duration,
+                           recover: @MainActor (TunnelStopTarget) async throws -> Void)? = nil) {
+        self.recoveryFixture = recoveryFixture
+        stopTarget = recoveryFixture?.target
+        packetTunnel = recoveryFixture == nil && Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String == "app-extension"
             ? PacketTunnelController(bundleID: Bundle.main.bundleIdentifier ?? "com.noob-rp.bimeron") : nil
         self.launch = launch
         self.pause = pause
@@ -42,9 +114,22 @@ import Observation
         self.client = client
     }
 
+    var profileStatusKey: String {
+        switch state {
+        case .unknown: isQuietIdle ? "Unavailable" : "Connection status unknown"
+        case .stopped: "Not connected"
+        case .connected: "Connected"
+        case .starting, .connecting: "Connecting…"
+        case .reconnecting: "Reconnecting…"
+        case .stopping: "Disconnecting…"
+        case .cleanupUnconfirmed: "Cleanup unconfirmed"
+        case .failed: isHistoricalTerminal ? "Not connected" : "Connection failed"
+        }
+    }
+
     var statusKey: String {
         switch state {
-        case .unknown: isQuietIdle ? "Not connected" : "Core: unknown or unavailable"
+        case .unknown: !usesPacketTunnel && isQuietIdle ? "Not connected" : "Core: unknown or unavailable"
         case .stopped: "Not connected"
         case .connected: "Core: connected"
         case .connecting, .starting: "Core: connecting"
@@ -89,21 +174,37 @@ import Observation
         }
     }
 
-    var canStart: Bool { !busy && (state == .unknown || ([.stopped, .failed].contains(state) && !active)) }
+    var canStart: Bool {
+        guard recoveryReasonKey == nil else { return false }
+        if usesPacketTunnel && (!reachable || state == .unknown) { return false }
+        return !busy && (state == .unknown || ([.stopped, .failed].contains(state) && !active))
+    }
     var canStop: Bool { !busy && active && ![.unknown, .starting, .stopping].contains(state) }
 
-    func monitor() async {
+    func monitor(didRefresh: () -> Void = {}) async {
         while !Task.isCancelled {
             await refresh()
+            guard !Task.isCancelled else { break }
+            didRefresh()
             do { try await Task.sleep(for: .seconds(1)) } catch { break }
         }
         await client.invalidate()
         if !sessionObservedThisRun { observedState = nil }
         state = .unknown
+        if packetTunnel != nil { invalidatePacketObservations() }
+    }
+
+    func diagnosticsSnapshot() async throws -> Data? {
+        guard !busy, !command.pending, let observed = identity, let packetTunnel else { return nil }
+        let generation = tunnelGeneration
+        let data = try await packetTunnel.statisticsSnapshot()
+        guard generation == tunnelGeneration, observed == identity,
+              packetTunnel.isConnected(to: observed) else { return nil }
+        return data
     }
 
     func refresh() async {
-        guard !busy, !refreshing else { return }
+        guard !busy, !refreshing, !retryInFlight else { return }
         refreshing = true
         defer { refreshing = false }
         if packetTunnel != nil { await refreshPacketTunnel(); return }
@@ -112,17 +213,106 @@ import Observation
         await pollTelemetry()
     }
 
+    private func stopTunnel(_ tunnel: PacketTunnelController, target: TunnelStopTarget,
+                            deadline: ContinuousClock.Instant) async throws {
+        let owns = !command.pending
+        if owns {
+            busy = true
+            tunnelGeneration += 1
+            invalidatePacketObservations()
+        }
+        defer { if owns { busy = false } }
+        let limit = TunnelDeadline(end: deadline)
+        do {
+            try await command.run(until: deadline, joining: target) {
+                if self.active { try await tunnel.stop(expected: target, deadline: limit) }
+                try await waitForTunnelCleanup(deadline: limit, observe: {
+                    try await tunnel.refresh()
+                    try limit.check()
+                    self.copyTunnelState(tunnel)
+                    guard tunnel.stopTarget == target else { return .unknown }
+                    return tunnel.result(for: target.identity)
+                }, pause: self.pause)
+            }
+            actionError = nil
+        } catch {
+            if owns { observePacketStopFailure() }
+            throw error
+        }
+    }
+
+    func stopForSwitch(expected: TunnelIdentity, deadline: ContinuousClock.Instant) async throws {
+        guard let packetTunnel, !busy, identity == expected else { throw TunnelBarrierError.unconfirmed }
+        let target = TunnelStopTarget(configurationID: expected.profileID.uuidString, identity: expected)
+        try await stopTunnel(packetTunnel, target: target, deadline: deadline)
+    }
+
+    func recoverVPN() async throws {
+        try await recoverVPN(expected: stopTarget)
+    }
+
+    func recoverVPN(expected: TunnelStopTarget?) async throws {
+        guard !busy, let stopTarget, stopTarget == expected,
+              packetTunnel != nil || recoveryFixture != nil else { throw TunnelBarrierError.unconfirmed }
+        busy = true
+        tunnelGeneration += 1
+        invalidatePacketObservations()
+        defer { busy = false }
+        let deadline = ContinuousClock.now + (recoveryFixture?.timeout ?? .seconds(15))
+        try await command.run(until: deadline) {
+            if let recoveryFixture = self.recoveryFixture {
+                try await recoveryFixture.recover(stopTarget)
+            } else if let packetTunnel = self.packetTunnel {
+                try await packetTunnel.recover(expected: stopTarget, deadline: .init(end: deadline))
+            }
+        }
+        if let packetTunnel { copyTunnelState(packetTunnel) }
+        cleanupReasonKey = nil
+        actionError = nil
+    }
+
+    func start(file: URL, libraryID: UUID, original: Data, prepared: Data,
+               predecessor: TunnelIdentity?, deadline: ContinuousClock.Instant? = nil) async throws {
+        guard let packetTunnel, !busy, predecessor == nil || deadline != nil else {
+            throw TunnelBarrierError.unconfirmed
+        }
+        busy = true
+        tunnelGeneration += 1
+        invalidatePacketObservations()
+        defer { busy = false }
+        let end = deadline ?? .now + .seconds(15)
+        do {
+            try await command.run(until: end) {
+                try await packetTunnel.start(file: file, libraryID: libraryID, original: original,
+                                             prepared: prepared, predecessor: predecessor, deadline: .init(end: end))
+            }
+            actionError = nil
+            copyTunnelState(packetTunnel)
+        } catch {
+            copyTunnelState(packetTunnel)
+            actionError = "session_start_failed"
+            throw error
+        }
+    }
+
     func start(file: URL) async {
         guard canStart else { return }
-        busy = true
-        defer { busy = false }
         launchError = nil
-        if let packetTunnel {
-            do { try await packetTunnel.start(file: file); actionError = nil }
-            catch { actionError = "session_start_failed"; reason = "VPN configuration could not be saved or started." }
-            await refreshPacketTunnel()
+        if usesPacketTunnel {
+            do {
+                guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else {
+                    throw TunnelBarrierError.unconfirmed
+                }
+                let original = try await Task.detached { try ConfigDocument.readLimited(file) }.value
+                try Task.checkCancellation()
+                let prepared = try await PacketTunnelController.prepareProfile(at: file, expected: original)
+                try Task.checkCancellation()
+                try await start(file: file, libraryID: id, original: original, prepared: prepared.data, predecessor: nil)
+            } catch { actionError = "session_start_failed"; reason = "VPN configuration could not be saved or started." }
             return
         }
+        busy = true
+        defer { busy = false }
         await client.reconcile(waitForInFlight: true)
         if await client.incompatible {
             launchError = .incompatible
@@ -167,14 +357,9 @@ import Observation
 
     @discardableResult func stop() async -> Bool {
         guard canStop else { return false }
+        if usesPacketTunnel { return await stopForQuit(expected: stopTarget) == nil }
         busy = true
         defer { busy = false }
-        if let packetTunnel {
-            do { try await packetTunnel.stop(); actionError = nil }
-            catch { actionError = "session_stop_failed" }
-            await refreshPacketTunnel()
-            return actionError == nil
-        }
         await client.reconcile(waitForInFlight: true)
         await update()
         // A session may have finished since the last status poll.
@@ -185,13 +370,24 @@ import Observation
     }
 
     func refreshForQuit() async {
-        if packetTunnel != nil { await refreshPacketTunnel(); return }
+        if packetTunnel != nil {
+            if !busy { await refreshPacketTunnel() }
+            return
+        }
         await client.reconcile(waitForInFlight: true)
         await update()
     }
 
-    func stopForQuit(timeout: Duration = .seconds(15)) async -> String? {
+    func stopForQuit(timeout: Duration = .seconds(15), expected: TunnelStopTarget? = nil) async -> String? {
         let deadline = ContinuousClock.now + timeout
+        if let packetTunnel {
+            let failure = "Core could not finish stopping the connection. Check the failure reason and connection status."
+            guard let target = expected ?? stopTarget else { return failure }
+            do {
+                try await stopTunnel(packetTunnel, target: target, deadline: deadline)
+                return nil
+            } catch { return failure }
+        }
         var attemptedStop = false
         while ContinuousClock.now < deadline {
             if canStop, await stop() { attemptedStop = true }
@@ -208,62 +404,140 @@ import Observation
         return "VPN could not be stopped in time. The app will stay open."
     }
 
+    private func copyTunnelState(_ tunnel: PacketTunnelController) {
+        observePacketCleanup(tunnel.cleanup, state: tunnel.state, active: tunnel.active, reachable: tunnel.reachable,
+                             blocker: tunnel.cleanupBlocker)
+        if identity != tunnel.identity { invalidatePacketObservations() }
+        if tunnel.state != .connected { networkInterfaceObservation = nil }
+        identity = tunnel.identity
+        stopTarget = tunnel.stopTarget
+        activeProfileID = tunnel.activeProfileID
+        let observedOwner = tunnel.identity ?? (tunnel.state == .stopping ? tunnel.stopTarget?.identity : nil)
+        profileOwnership = .confirmed(libraryID: activeProfileID, identity: observedOwner,
+                                      configurationID: tunnel.configurationID)
+        profileName = tunnel.profileName
+        if actionError == nil { reason = tunnel.reason }
+    }
+
+    func observePacketStopFailure() {
+        if cleanupReasonKey == nil {
+            cleanupReasonKey = "Core could not finish stopping the connection. Check the failure reason and connection status."
+        }
+    }
+
+    func observePacketCleanup(_ cleanup: PacketTunnelCleanup?, state: LifecycleState, active: Bool, reachable: Bool,
+                              blocker: TunnelCleanupBlocker? = nil) {
+        self.state = state
+        self.active = active
+        self.reachable = reachable
+        if busy || state == .starting || state == .connecting {
+            cleanupReasonKey = nil
+            return
+        }
+        if let blocker {
+            cleanupReasonKey = blocker.reasonKey
+            return
+        }
+        switch cleanup {
+        case .unknown:
+            cleanupReasonKey = "VPN cleanup could not be confirmed."
+        case .failed(let reason):
+            cleanupReasonKey = !active && (reason == "terminal" || reason == "unknown_handle")
+                ? nil
+                : "Core could not finish stopping the connection. Check the failure reason and connection status."
+        case .confirmed, nil: cleanupReasonKey = nil
+        case .pending:
+            if !busy { cleanupReasonKey = active ? nil : "Core: stopping; cleanup pending" }
+        }
+    }
+
     private func refreshPacketTunnel() async {
-        guard let packetTunnel else { return }
+        guard let packetTunnel, !command.pending else { return }
+        tunnelGeneration += 1
+        let generation = tunnelGeneration
         do {
             try await packetTunnel.refresh()
-            reachable = packetTunnel.reachable
-            state = packetTunnel.state
-            active = packetTunnel.active
-            profileName = packetTunnel.profileName
-            if actionError == nil { reason = packetTunnel.reason }
+            guard !Task.isCancelled, generation == tunnelGeneration else { return }
+            copyTunnelState(packetTunnel)
             lastKnownSessionActive = active
             if active { sessionObservedThisRun = true }
-            if let data = try await packetTunnel.status(),
-               let snapshot = try? JSONDecoder().decode(PacketTunnelSnapshot.self, from: data) {
-                reason = snapshot.status.LastError.isEmpty ? nil : snapshot.status.LastError
-                if let name = snapshot.status.Session?.profile_name { profileName = name }
-                if let session = snapshot.status.Session?.id {
-                    var value = statistics ?? ConnectionStatistics(staleAfter: .seconds(10), historyLimit: 60, eventLimit: 0)
-                    let identity = ConnectionStatistics.Identity(instance: "packet-tunnel", session: session)
-                    if value.token?.identity != identity { value.confirm(identity) }
-                    if let token = value.token {
-                        packetSequence += 1
-                        value.observe(token: token, sequence: packetSequence,
-                                      at: packetOrigin.duration(to: .now), status: .connected,
-                                      counters: .init(bytesUp: snapshot.stats.bytes_up, bytesDown: snapshot.stats.bytes_down))
-                    }
-                    statistics = value
-                }
-            } else if !active { statistics = nil }
+            providerPromptChannel = packetTunnel.refreshProviderPromptChannel()
+            let observed = identity
+            let data = try? await packetTunnel.statisticsSnapshot()
+            guard !Task.isCancelled, generation == tunnelGeneration else { return }
+            let envelope = data.flatMap { try? JSONDecoder().decode(ProviderStatisticsSnapshot.self, from: $0) }
+            let connectedOwner = observed.flatMap {
+                packetTunnel.isConnected(to: $0) && $0 == identity ? $0 : nil
+            }
+            let current = connectedOwner == nil ? nil : envelope?.acceptedResult
+            if let owner = observed, let address = current?.menuEndpoint {
+                menuEndpointLifetime.replace(owner: owner, address: address)
+            } else {
+                menuEndpointLifetime.clear()
+            }
+            recoverySnapshot = current?.recovery
+            observedRetryTarget = observed.flatMap { current?.retryTarget(tunnel: $0) }
+            let counters = current?.snapshot.counters
+            _ = packetObservations.observe(identity: current?.identity, counters: counters?.traffic,
+                                           details: counters?.details, endpoint: nil, at: packetOrigin.duration(to: .now))
+            statistics = packetObservations.statistics
+            let ownedSnapshot = await packetTunnel.refreshProviderDiagnostics(publicResult: current)
+            guard !Task.isCancelled, generation == tunnelGeneration else { return }
+            providerDiagnosticsSession = packetTunnel.diagnosticsSession
+            providerLatency = packetTunnel.providerLatency
+            let evidence = ownedSnapshot.flatMap { try? JSONDecoder().decode(ProviderStatisticsSnapshot.self, from: $0) }
+            networkInterfaceObservation = connectedOwner.flatMap {
+                evidence?.confirmedNetworkInterface(observedOwner: $0, connectedOwner: $0)
+            }
             if observedState != state {
-                journal.append(LogEntry(message: "NetworkExtension: \(state)"))
+                journal.append(LogEntry(message: "NetworkExtension: \(state)", origin: .networkExtension))
                 journal = Array(journal.suffix(500))
                 observedState = state
             }
         } catch {
-            statistics = nil
+            guard !Task.isCancelled, generation == tunnelGeneration else { return }
+            packetTunnel.revokeProviderPromptChannel()
+            invalidatePacketObservations()
             // A missing provider reply is a telemetry failure, not evidence that NE stopped.
-            if !packetTunnel.reachable {
+            if !packetTunnel.reachable && !busy {
+                identity = nil
+                stopTarget = nil
+                activeProfileID = nil
+                profileOwnership = nil
                 reachable = false
                 state = .unknown
             }
         }
     }
 
+    private func invalidatePacketObservations() {
+        providerDiagnosticsSession = nil
+        providerLatency = nil
+        providerPromptChannel = nil
+        networkInterfaceObservation = nil
+        menuEndpointLifetime.clear()
+        recoverySnapshot = nil
+        observedRetryTarget = nil
+        _ = packetObservations.observe(identity: nil, counters: nil, details: nil, endpoint: nil,
+                                       at: packetOrigin.duration(to: .now))
+        statistics = packetObservations.statistics
+    }
+
     private let packetOrigin = ContinuousClock.now
-    private var packetSequence: UInt64 = 0
 
     private func update() async {
-        actionError = await client.actionError
+        let error = await client.actionError
         let supported = await client.guardsSupported
         let observed = await client.state
         let incompatible = await client.incompatible
+        let currentReason = await client.reason
+        let session = await client.session
+        guard !Task.isCancelled else { return }
+        actionError = error
         reachable = supported && !incompatible
         state = reachable ? observed : .unknown
         if reachable || (launchError == .incompatible && !incompatible) { launchError = nil }
-        reason = await client.reason
-        let session = await client.session
+        reason = currentReason
         active = session?.active == true
         if reachable {
             if active || [.starting, .connecting, .connected, .reconnecting, .stopping].contains(state) {
@@ -298,7 +572,7 @@ import Observation
                 let events = response.events ?? []
                 guard events.allSatisfy({ $0.sequence > cursor && $0.sequence <= next }),
                       zip(events, events.dropFirst()).allSatisfy({ $0.sequence < $1.sequence }) else { return }
-                if response.dropped == true { journal.append(LogEntry(message: "Core event history gap")) }
+                if response.dropped == true { journal.append(LogEntry(message: "Core event history gap", origin: .core)) }
                 let receivedAt = Date.now
                 journal.append(contentsOf: events.map { LogEntry(coreEvent: $0.event, receivedAt: receivedAt) })
                 journal = Array(journal.suffix(500))
@@ -325,5 +599,44 @@ import Observation
         if await adapter.statistics.token?.identity != identity { await adapter.confirm(identity) }
         await adapter.poll()
         statistics = await adapter.statistics
+    }
+}
+
+
+@MainActor @Observable final class TrayEndpointLifetime {
+    private let wait: (ContinuousClock.Instant) async throws -> Void
+    private var observation: (owner: TunnelIdentity, address: String, expires: ContinuousClock.Instant)?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var generation = UUID()
+
+    init(wait: @escaping (ContinuousClock.Instant) async throws -> Void = { try await ContinuousClock().sleep(until: $0) }) {
+        self.wait = wait
+    }
+
+    var current: (owner: TunnelIdentity, address: String)? {
+        guard let observation, .now < observation.expires else { return nil }
+        return (observation.owner, observation.address)
+    }
+
+    @discardableResult
+    func replace(owner: TunnelIdentity, address: String, at now: ContinuousClock.Instant = .now) -> Task<Void, Never> {
+        clear()
+        let expires = now + .seconds(10)
+        observation = (owner, address, expires)
+        let expected = generation
+        let task = Task { [weak self, wait] in
+            do { try await wait(expires) } catch { return }
+            guard let self, generation == expected else { return }
+            clear()
+        }
+        timer = task
+        return task
+    }
+
+    func clear() {
+        generation = UUID()
+        timer?.cancel()
+        timer = nil
+        observation = nil
     }
 }

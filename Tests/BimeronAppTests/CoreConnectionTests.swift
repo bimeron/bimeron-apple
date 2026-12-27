@@ -32,7 +32,7 @@ private actor ConnectionFixture {
                                       "status": ["State": failedInactive ? "failed" : (stopping ? "stopping" : (connected ? "connected" : "disconnected")), "Session": session]]
         if failedInactive { response["status"] = ["State": "failed", "Session": session, "LastError": "old failure"] }
         if pinnedMetadata {
-            response["core"] = ["revision": "baf3d0e1b061b6f1210b0d9aa040c9512fe646a1", "modified": false, "platform": "darwin"]
+            response["core"] = ["revision": CoreConnection.revision, "modified": false, "platform": "darwin"]
         }
         if request.command == "start", let startError { response["error"] = startError }
         if request.command == "stop", failStop { response["error"] = "cleanup_failed" }
@@ -414,12 +414,13 @@ private actor StopRaceFixture {
     #expect(connection.actionErrorKey.map { Localization.text($0, language: "ru") } == "Core не удалось завершить остановку подключения. Проверьте причину ошибки и состояние подключения.")
 }
 
-@Test @MainActor func aboutRunningStatusTracksReachability() async {
+@Test @MainActor func aboutStatusDistinguishesReachableDaemonFromActiveTunnel() async {
     let fixture = ConnectionFixture()
     let connection = CoreConnection(client: DaemonClient(exchange: { try await fixture.exchange($0) }))
     #expect(connection.runningStatusKey == "Core not running")
     await connection.refresh()
     #expect(connection.runningStatusKey == "Core running")
+    #expect(connection.statusKey == "Not connected")
     await fixture.disappear()
     await connection.refresh()
     #expect(connection.runningStatusKey == "Core not running")
@@ -463,7 +464,9 @@ private actor StopRaceFixture {
 }
 
 @Test @MainActor func initialActiveSessionsAreAdoptedInEveryConnectionPhase() async {
-    for phase in ["connecting", "connected", "reconnecting"] {
+    for (phase, en, ru) in [("connecting", "Connecting…", "Подключение…"),
+                            ("connected", "Connected", "Подключено"),
+                            ("reconnecting", "Reconnecting…", "Переподключение…")] {
         let connection = CoreConnection(client: DaemonClient(exchange: { request in
             let body: [String: Any] = ["version": 1, "id": request.id, "instance": "instance",
                 "daemon_session_guards": true,
@@ -474,6 +477,8 @@ private actor StopRaceFixture {
         #expect(connection.active)
         #expect(connection.profileName == "Adopted")
         #expect(connection.statusKey == "Core: " + phase)
+        #expect(Localization.text(connection.profileStatusKey, language: "en") == en)
+        #expect(Localization.text(connection.profileStatusKey, language: "ru") == ru)
         #expect(connection.canStop)
         #expect(!connection.canStart)
     }
@@ -644,4 +649,108 @@ private actor SlowHandshakeFixture {
     #expect(outcome == .error("VPN could not be stopped in time. The app will stay open."))
     #expect(await fixture.commands().filter { $0 == "stop" }.isEmpty)
     #expect(connection.state == .stopping)
+}
+
+@Test @MainActor func commandCapturesClickedProfileAndRejectsDuplicateInput() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = try IsolatedAppSettings()
+    let library = ProfileLibrary(directory: directory)
+    let fixture = ConnectionFixture()
+    let connection = CoreConnection(client: DaemonClient(exchange: { try await fixture.exchange($0) }),
+                                    launch: { Issue.record("Unexpected real launch") })
+    let model = AppModel(library: library, coreCLI: nil, defaults: settings.defaults, connection: connection)
+    let document = try ConfigDocument.new(name: "Twin", key: "ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8388")
+    let first = try await library.add(document)
+    let second = try await library.add(document)
+    await model.load()
+    await connection.refresh()
+    model.selectedID = first.id
+    model.showAdd = true
+    #expect(model.action(for: first.id) == nil)
+    model.showAdd = false
+    model.performVPNAction(for: first.id)
+    model.selectedID = second.id
+    model.performVPNAction(for: second.id)
+    await model.vpnCommand?.value
+    let expected = await library.file(for: first.id)
+    #expect(await fixture.config() == expected.standardizedFileURL.path)
+    #expect(await fixture.commands().filter { $0 == "start" }.count == 1)
+    model.selectedID = nil
+    #expect(connection.active)
+    model.performVPNAction(for: nil)
+    model.performVPNAction(for: nil)
+    await model.vpnCommand?.value
+    #expect(await fixture.commands().filter { $0 == "stop" }.count == 1)
+    #expect(!connection.active)
+    model.performVPNAction(for: second.id)
+    await model.cancelVPNCommand()
+    #expect(await fixture.commands().filter { $0 == "start" }.count == 1)
+}
+
+@Test @MainActor func vpnSwitchObservesExternalSessionWithoutWindow() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = try IsolatedAppSettings()
+    let fixture = ConnectionFixture()
+    let connection = CoreConnection(client: DaemonClient(exchange: { try await fixture.exchange($0) }),
+                                    launch: { Issue.record("Unexpected real launch") })
+    let model = AppModel(library: ProfileLibrary(directory: directory), coreCLI: nil,
+                         defaults: settings.defaults, connection: connection)
+    model.beginObserving()
+    defer { model.endObserving() }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while connection.state != .stopped && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(connection.state == .stopped)
+    await fixture.adoptStoppingSession()
+    while connection.state != .stopping && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(connection.active)
+    #expect(connection.state == .stopping)
+    #expect(await fixture.commands().allSatisfy { !["start", "stop"].contains($0) })
+}
+
+@Test @MainActor func clearingLogRetainsCoreEventCursor() async throws {
+    let client = DaemonClient(exchange: { request in
+        let sequence: UInt64 = request.after == 1 ? 2 : 1
+        let body: [String: Any] = [
+            "version": 1, "id": request.id, "instance": "fixture",
+            "daemon_session_guards": true, "status": ["State": "disconnected"],
+            "cursor": sequence, "events": [["sequence": sequence,
+                "event": ["State": "disconnected", "Message": "event \(sequence)"]]]
+        ]
+        return try DaemonProtocol.decode(JSONSerialization.data(withJSONObject: body) + Data([10]), request: request)
+    })
+    let connection = CoreConnection(client: client)
+    let settings = try IsolatedAppSettings()
+    let model = AppModel(coreCLI: nil, defaults: settings.defaults, connection: connection)
+    await connection.refresh()
+    model.record("GUI event")
+    #expect(model.log.count == 2)
+    let reviewed = model.diagnosticSnapshot()
+    let original = reviewed.text(includeFreeText: true, format: .eventLog)
+    model.clearLog()
+    #expect(model.log.isEmpty)
+    await connection.refresh()
+    #expect(model.log.map(\.message) == ["[disconnected] event 2"])
+    #expect(reviewed.text(includeFreeText: true, format: .eventLog) == original)
+}
+
+@Test @MainActor func statusRetryOnlyReadsTheTunnel() async throws {
+    let settings = try IsolatedAppSettings()
+    let fixture = ConnectionFixture()
+    let connection = CoreConnection(client: DaemonClient(exchange: { try await fixture.exchange($0) }),
+                                    launch: { Issue.record("Status retry must not launch Core") })
+    let model = AppModel(coreCLI: nil, defaults: settings.defaults, connection: connection)
+    #expect(connection.state == .unknown)
+    await model.refreshVPNStatus()
+    #expect(connection.state == .stopped)
+    let commands = await fixture.commands()
+    #expect(commands.contains("hello"))
+    #expect(!commands.contains("start") && !commands.contains("stop"))
+    await model.refreshVPNStatus()
+    #expect(await fixture.commands() == commands)
 }

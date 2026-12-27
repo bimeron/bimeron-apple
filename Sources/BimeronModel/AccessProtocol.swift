@@ -53,6 +53,10 @@ public enum AccessProtocol: String, CaseIterable, Sendable {
         case "trojan": self = .trojan
         case "naive": self = .naive
         case "ssh": self = .ssh
+        case "hysteria2": self = .hysteria2
+        case "tuic": self = .tuic
+        case "anytls": self = .anytls
+        case "vmess": self = .vmess
         default: return nil
         }
     }

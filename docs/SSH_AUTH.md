@@ -1,8 +1,7 @@
 # Isolated SSH authentication preparation
 
 `BimeronSSHAuth` is a Foundation-only value module. It has no diagnostics,
-transport, settings, model, application, or daemon dependency. The package registers independent library and test targets; the application
-does not depend on this module.
+transport, settings, model, application, or daemon dependency. The package registers independent library and test targets; the application imports the module for preflight and presentation.
 
 The contract was checked against Bimeron Core commit
 `7cc55f07ce2c48be4071b155c3dd58cf925a88ae`, `internal/control/server.go` and
@@ -64,8 +63,22 @@ text; obey each echo flag and distinguish key passphrases from account passwords
 Challenge/state descriptions redact IDs and prompt contents. Do not persist,
 log, export, put in settings, or pass answers to diagnostics. UI code must clear
 its own transient answer fields on dismissal/replacement/invalidation. Swift
-strings do not guarantee secure memory zeroization. The separate event adapter
-belongs to J and is outside this module.
+strings do not guarantee secure memory zeroization. The event adapter remains outside this module.
+
+## macOS A05 presentation
+
+After each observation, call `requestForPresentation(guiAvailable:now:)` with
+the actual availability of a window able to show the sheet. Treat
+`presentationUnavailable` as a refusal and stop the owning attempt. Present
+`SSHAuthRequestView` with `sheet(item:)`. Clear the sheet item on invalidation.
+On cancellation, stop only if `cancelIfPending` returns true. This prevents
+a delayed disappearance from stopping a replacement request.
+
+On submit, the owner must check transport support, then call `consume` with
+the live scope and time before dispatch. Invalid input can be corrected.
+A consumed request cannot be retried after delivery failure. Report that
+failure separately from a later server rejection or connection success.
+The isolated sheet does not install a transport or attach itself to a window.
 
 ## File preflight and host verification
 
@@ -88,5 +101,53 @@ Tests cover supported kinds, malformed IDs and arrays, prompt/answer UTF-8
 boundaries, escaped request limits, scope invalidation, repeated poll deadlines,
 absence/replacement/cancel retirement, redacted descriptions, file errors, and
 the unconditional runtime gate. They require no SSH server. The library and test targets are registered in `Package.swift`. The existing
-macOS CI runs the package tests and release build; no application dependency
-or runtime wiring is added.
+macOS CI runs the package tests and release build; native presentation and transport still require integration checks.
+
+## C02 provider fixtures
+
+The macOS mailbox at Core revision `b85c259` is separate from control v1.
+Feed a correlated snapshot to `observeProvider` with its exact instance,
+session, attempt UUID, 32-character lowercase hex ID and one SSH question
+or redirect pair. A nil prompt retires the displayed item. Polls must be
+serialized. Anchor RemainingMS to the start of the poll and cap it at 120 s.
+Repeated snapshots can shorten the deadline. The mailbox currently caps
+waiting at 30 s and the SSConf HTTP client has a 15 s total budget. Earlier
+parent cancellation wins. The connection owner must dismiss on loss of
+scope, window or pending item, including while a retry is running.
+
+For SSConf, show the two HTTPS origins as plain text in a separate sheet.
+Key the sheet by scope and prompt ID. Each approval returns only the exact
+pair displayed for that hop. Refusal ends the attempt. A retry requires a
+new scope. Noncanonical origins, including percent-encoded zone IDs, fail
+closed. No resolver, dynamic link or profile is modified by the sheet.
+
+The internal delivery callback is exercised only with fixture answers.
+A false result is a delivery failure, while true only acknowledges receipt.
+A subsequent SSH rejection or successful connection must come from Core.
+No production channel is installed. Before enabling one, verify live GUI
+ownership, exact serialized size including the provider envelope (16 KiB),
+deadline and cancellation handling, and refusal delivery on window loss.
+
+## macOS startup ownership
+
+The GUI prepares a local lifetime before calling `startTunnel`. The lifetime
+ties the saved configuration to the exact NE session. Only an independently
+authenticated peer can provide the Core instance, session and attempt scope.
+A pending snapshot cannot enroll that peer. The controller polls only while
+connecting and checks the same proof at both ends of each exchange.
+
+Startup completion, a replaced configuration or session, a lost or changed
+peer, and startup abort retire the lifetime. Late replies cannot reopen it.
+A revoked peer cannot receive cancellation from the GUI. The provider and
+Core must also revoke their own wait on peer loss or startup termination.
+
+The runtime gate remains off. The existing NE application-message callback
+does not by itself prove the sender or authenticated pre-connection delivery.
+
+The OFF39 Apple tests use in-memory exchanges and the shared JSON snapshots
+under `fixtures/provider-prompt-wire`. They cover a verified startup receiving
+an SSH or SSConf prompt, then losing the peer during a subsequent poll.
+The GUI closes the presentation and stops polling. Core's verified ingress
+also requires the original handle so that a late callback cannot target a
+replacement startup. No native Network Extension session is needed for these
+checks.

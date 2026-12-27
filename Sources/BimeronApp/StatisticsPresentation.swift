@@ -20,14 +20,27 @@ struct StatisticsPresentation {
     }
 
     func compactTraffic(connected: Bool, locale: Locale) -> String {
-        guard connected else { return "↓ 0 B   ↑ 0 B" }
+        guard connected else {
+            let zero = Self.bytes(0, locale: locale)
+            return "↓ \(zero)   ↑ \(zero)"
+        }
         guard let totals else { return "↓ —   ↑ —" }
-        func value(_ bytes: Int64) -> String { bytes == 0 ? "0 B" : Self.bytes(bytes, locale: locale) }
+        func value(_ bytes: Int64) -> String { Self.bytes(bytes, locale: locale) }
         return "↓ \(value(totals.bytesDown))   ↑ \(value(totals.bytesUp))"
     }
 
+    static func latency(_ state: EndpointLatency.State, locale: Locale) -> String? {
+        switch state {
+        case .unavailable, .pending: return nil
+        case .measured(let duration):
+            let unit = locale.language.languageCode?.identifier == "ru" ? "мс" : "ms"
+            return number(duration / .milliseconds(1), locale: locale) + " " + unit
+        }
+    }
+
     static func bytes(_ value: Int64, locale: Locale) -> String {
-        value.formatted(.byteCount(style: .file).locale(locale))
+        if value == 0 { return locale.language.languageCode?.identifier == "ru" ? "0 Б" : "0 B" }
+        return value.formatted(.byteCount(style: .file).locale(locale))
     }
 
     static func number(_ value: Double, locale: Locale) -> String {

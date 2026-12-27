@@ -49,6 +49,21 @@ public struct CoreCLI: Sendable {
         try await run(["validate", fileURL.path])
     }
 
+    /// Lists group IDs from a caller-owned local file without starting Core services.
+    public func geoDataGroups(kind: String, fileURL: URL) async throws -> Set<String> {
+        struct Response: Decodable {
+            let groups: [String]?
+            let error: String?
+        }
+        let output = try await run(["geodata", "groups", kind, fileURL.path])
+        guard !output.stdoutTruncated,
+              let response = try? JSONDecoder().decode(Response.self, from: output.stdout),
+              response.error?.isEmpty != false, let groups = response.groups else {
+            throw CoreCLIError.decode(command: "geodata groups", message: "Invalid group response", output: output)
+        }
+        return Set(groups)
+    }
+
     private func decode<T: Decodable>(_ command: String) async throws -> T {
         let output = try await run([command])
         do {
@@ -63,22 +78,69 @@ public struct CoreCLI: Sendable {
         }
     }
 
-    private func run(_ arguments: [String]) async throws -> CLIOutput {
+    public func wireGuard() async throws -> WireGuardCLI {
+        try await WireGuardCLI { input in
+            do {
+                let output = try await run(["wireguard"], input: input, stdoutLimit: WireGuardCLI.responseLimit)
+                guard !output.stdoutTruncated else { throw WGFailure.oversized }
+                return output.stdout
+            } catch CoreCLIError.cancelled {
+                throw CancellationError()
+            } catch is CoreCLIError {
+                // Both streams may contain private keys. Never expose CLI diagnostics.
+                throw WGFailure.transport
+            }
+        }
+    }
+
+    public func admitXrayRecord(
+        _ envelope: Data, verifyExecutable: @Sendable () throws -> Void = {}
+    ) async throws -> XrayAdmissionCode {
+        guard envelope.count <= 65_536 else { return .sourceLimitExceeded }
+        do {
+            // An older binary must never receive the private record or be mistaken for a checker.
+            try verifyExecutable()
+            guard try await xrayAdmissionResponse(Data("{}".utf8)) == .entryInvalid else {
+                throw XrayAdmissionError.unavailable
+            }
+            try Task.checkCancellation()
+            try verifyExecutable()
+            return try await xrayAdmissionResponse(envelope)
+        } catch CoreCLIError.cancelled {
+            throw CancellationError()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw XrayAdmissionError.unavailable
+        }
+    }
+
+    private func xrayAdmissionResponse(_ input: Data) async throws -> XrayAdmissionCode {
+        let output = try await run(["xray-admit"], input: input, stdoutLimit: 256)
+        return try XrayAdmissionCode.decode(output)
+    }
+
+    private func run(_ arguments: [String], input: Data? = nil, stdoutLimit: Int? = nil) async throws -> CLIOutput {
         let process = Process()
         let stdout = Pipe()
         let stderr = Pipe()
         process.executableURL = executableURL
         process.arguments = argumentPrefix + arguments
-        process.standardInput = FileHandle.nullDevice
+        let stdin = input.map { _ in Pipe() }
+        var written = 0
+        if let stdin { process.standardInput = stdin }
+        else { process.standardInput = FileHandle.nullDevice }
         process.standardOutput = stdout
         process.standardError = stderr
         defer {
+            try? stdin?.fileHandleForReading.close()
+            try? stdin?.fileHandleForWriting.close()
             try? stdout.fileHandleForReading.close()
             try? stderr.fileHandleForReading.close()
             try? stdout.fileHandleForWriting.close()
             try? stderr.fileHandleForWriting.close()
         }
-        var out = CapturedStream(fd: stdout.fileHandleForReading.fileDescriptor, limit: outputLimit)
+        var out = CapturedStream(fd: stdout.fileHandleForReading.fileDescriptor, limit: stdoutLimit ?? outputLimit)
         var err = CapturedStream(fd: stderr.fileHandleForReading.fileDescriptor, limit: outputLimit)
         let clock = ContinuousClock()
         let observationStart = observer == nil ? nil : clock.now
@@ -94,6 +156,10 @@ public struct CoreCLI: Sendable {
         var timedOut = false
         var readFailure: String?
         do {
+            if let fd = stdin?.fileHandleForWriting.fileDescriptor {
+                guard fcntl(fd, F_SETNOSIGPIPE, 1) != -1,
+                      fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw POSIXError(.EIO) }
+            }
             try out.makeNonblocking()
             try err.makeNonblocking()
             if Task.isCancelled { throw CancellationError() }
@@ -110,10 +176,25 @@ public struct CoreCLI: Sendable {
         // Close parent writers so EOF is observable after the child closes its descriptors.
         try? stdout.fileHandleForWriting.close()
         try? stderr.fileHandleForWriting.close()
+        try? stdin?.fileHandleForReading.close()
+        if input?.isEmpty == true { try? stdin?.fileHandleForWriting.close() }
         while true {
             do {
                 try out.drain()
                 try err.drain()
+                if stoppedAt == nil, !Task.isCancelled, let input, let stdin, written < input.count {
+                    // Interleave bounded writes with both drains, even when the child stalls.
+                    let count = input.withUnsafeBytes { bytes in
+                        Darwin.write(stdin.fileHandleForWriting.fileDescriptor,
+                                     bytes.baseAddress?.advanced(by: written), min(65536, bytes.count - written))
+                    }
+                    if count > 0 {
+                        written += count
+                        if written == input.count { try stdin.fileHandleForWriting.close() }
+                    } else if count < 0 && errno != EAGAIN && errno != EINTR {
+                        throw POSIXError(.EIO)
+                    }
+                }
             } catch { readFailure = error.localizedDescription }
             let now = clock.now
             let running = process.isRunning
@@ -149,6 +230,7 @@ public struct CoreCLI: Sendable {
         guard process.terminationStatus == 0 else {
             throw CoreCLIError.exit(status: process.terminationStatus, output: output)
         }
+        if let input, written != input.count { throw CoreCLIError.read(message: "Incomplete input", output: output) }
         return output
     }
 

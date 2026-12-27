@@ -21,7 +21,14 @@ enum PacketTunnelProfileStore {
     static func write(_ id: String, _ data: Data) throws {
         var q = query(id); q[kSecValueData as String] = data
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else {
+        let status = SecItemAdd(q as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            q.removeValue(forKey: kSecValueData as String)
+            q.removeValue(forKey: kSecAttrAccessible as String)
+            guard SecItemUpdate(q as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess else {
+                throw NSError(domain: "Bimeron", code: 2, userInfo: [NSLocalizedDescriptionKey: "Cannot store profile in shared Keychain"])
+            }
+        } else if status != errSecSuccess {
             throw NSError(domain: "Bimeron", code: 2, userInfo: [NSLocalizedDescriptionKey: "Cannot store profile in shared Keychain"])
         }
     }

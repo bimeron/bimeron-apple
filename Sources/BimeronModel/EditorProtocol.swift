@@ -55,6 +55,7 @@ public enum EditorProtocol: String, CaseIterable, Sendable {
             document.set("AccessKey", "Type", type)
             for (key, value) in values where !value.isEmpty { document.set("AccessKey", key, value) }
             if field("Port").isEmpty { document.set("AccessKey", "Port", defaultPort) }
+            if self == .ss, field("Method").isEmpty { document.set("AccessKey", "Method", "aes-128-gcm") }
         }
         return document
     }

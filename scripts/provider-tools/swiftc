@@ -1,0 +1,15 @@
+#!/bin/sh
+# Older Core recipes invoke swiftc without a deployment triple.
+set -eu
+compiler="${BIMERON_PROVIDER_SWIFTC:-/usr/bin/swiftc}"
+for argument do
+    case "$argument" in
+        -target|-target=*) exec "$compiler" "$@" ;;
+    esac
+done
+case "${APPLE_ARCH:-$(uname -m)}" in
+    arm64) arch=arm64 ;;
+    amd64|x86_64) arch=x86_64 ;;
+    *) echo 'Unsupported Packet Tunnel architecture' >&2; exit 1 ;;
+esac
+exec "$compiler" -target "$arch-apple-macosx${MACOSX_DEPLOYMENT_TARGET:?}" "$@"

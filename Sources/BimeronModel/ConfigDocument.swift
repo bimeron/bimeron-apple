@@ -41,9 +41,26 @@ public struct ConfigDocument: Equatable, Sendable {
         value + (line.hasSuffix("\r\n") ? "\r\n" : line.hasSuffix("\n") ? "\n" : "")
     }
 
+    public var syntaxErrorLine: Int? {
+        do { try checkSyntax() }
+        catch ProfileError.syntax(let line) { return line }
+        catch { return nil }
+        return nil
+    }
+
     /// Loading never destroys invalid source; validation still blocks saving it.
     public var formEditingIssue: String? {
         do { try checkSyntax() } catch { return "Fix the raw config before switching to the form" }
+        if let range = sectionRange("AccessKey") {
+            let keys = Set(lines[range].compactMap { (try? Self.pair($0))?.0 })
+            let sources = keys.intersection(Self.sourceKeys)
+            let explicitFields: Set<String> = ["Type", "Server", "Port", "Method", "Plugin", "PluginOpts",
+                                                "Password", "ID", "Network", "Security", "Flow"]
+            if sources.count > 1 || (!sources.isEmpty && !keys.isDisjoint(with: explicitFields))
+                || (sources.isEmpty && accessProtocol == nil && !isWireGuard) {
+                return "Fix the raw config before switching to the form"
+            }
+        }
         for range in ruleRanges {
             let enabled = Self.header(lines[range.lowerBound]) != nil
             let pairs = lines[range.dropFirst()].compactMap { try? Self.pair(enabled ? $0 : Self.uncomment($0)) }
@@ -55,8 +72,8 @@ public struct ConfigDocument: Equatable, Sendable {
                 }
             }
             let keys = pairs.map(\.0)
-            if keys.contains(where: { !["Domain", "CIDR", "Action"].contains($0) }) ||
-                Set(keys).count != keys.count || keys.contains("Domain") && keys.contains("CIDR") {
+            if keys.contains(where: { $0 != "Action" && !Self.matchers.contains($0) }) ||
+                Set(keys).count != keys.count || keys.filter(Self.matchers.contains).count != 1 {
                 return "Unsupported routing rules require Raw editing"
             }
         }
@@ -123,7 +140,8 @@ public struct ConfigDocument: Equatable, Sendable {
                 return "ShadowTLS requires a compatible encrypted TCP upstream"
             }
         }
-        if accessKey.lowercased().hasPrefix("naive+quic://") ||
+        if accessProtocol == .naive && value("AccessKey", "Network") == "quic" ||
+            accessKey.lowercased().hasPrefix("naive+quic://") ||
             !(value("AccessKey", "Plugin") ?? "").isEmpty || value("AccessKey", "Method") == "aes-192-gcm" ||
             isExplicit && accessProtocol == .vless && !["tls", "reality"].contains(value("AccessKey", "Security") ?? "") ||
             (value("AccessKey", "ALPN") ?? "").contains("h3") {
@@ -216,7 +234,8 @@ public struct ConfigDocument: Equatable, Sendable {
         if source == "Key" { return AccessProtocol(key: accessKey) }
         return AccessProtocol(rawValue: source)
     }
-    public var protocolName: String { accessProtocol?.title ?? "Config" }
+    public var isWireGuard: Bool { value("AccessKey", "Type") == "wireguard" }
+    public var protocolName: String { isWireGuard ? "WireGuard" : accessProtocol?.title ?? "Config" }
 
     public static func protocolName(for key: String) -> String {
         AccessProtocol(key: key)?.title ?? "Config"
@@ -325,23 +344,50 @@ public struct ConfigDocument: Equatable, Sendable {
     public mutating func inlineFile(relativeTo original: URL) throws {
         guard let path = value("AccessKey", "File") else { return }
         let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : original.deletingLastPathComponent().appending(path: path)
+        try inlineFile(from: url)
+    }
+
+    public mutating func inlineFile(from url: URL) throws {
+        try checkSyntax()
+        guard Self.sourceKeys.filter({ value("AccessKey", $0) != nil }) == ["File"],
+              !isExplicit, value("AccessKey", "Server") == nil,
+              let range = sectionRange("AccessKey"),
+              let index = range.first(where: { (try? Self.pair(lines[$0]))?.0 == "File" })
+        else { throw ProfileError.invalid("AccessKey") }
         let data: Data
         do { data = try Self.readLimited(url) }
         catch ProfileError.tooLarge { throw ProfileError.tooLarge }
         catch { throw ProfileError.unreadableKey }
         guard let string = String(data: data, encoding: .utf8) else { throw ProfileError.invalidUTF8 }
-        let key = string.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+        let scalars = string.unicodeScalars
+        let key = String(scalars.first == "\u{FEFF}" ? scalars.dropFirst() : scalars[...])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         try Self.validateKey(key)
-        guard let range = sectionRange("AccessKey"), let index = range.first(where: { (try? Self.pair(lines[$0]))?.0 == "File" }) else { return }
-        lines[index] = replacement("Key = \(Self.encode(key))", for: lines[index])
+        var snapshot = self
+        snapshot.lines[index] = replacement("Key = \(Self.encode(key))", for: lines[index])
+        guard snapshot.text.utf8.count <= Self.sizeLimit else { throw ProfileError.tooLarge }
+        self = snapshot
     }
 
     public static func readLimited(_ url: URL) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
+        try readLimitedFile(url).bytes
+    }
+
+    static func readLimitedFile(_ url: URL, noFollow: Bool = false) throws -> (bytes: Data, info: stat) {
+        let fd = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (noFollow ? O_NOFOLLOW : 0))
+        }
+        guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw CocoaError(.fileReadUnknown)
+        }
         let data = try handle.read(upToCount: sizeLimit + 1) ?? Data()
         guard data.count <= sizeLimit else { throw ProfileError.tooLarge }
-        return data
+        return (data, info)
     }
 
     public func validateLocally() throws {
@@ -359,10 +405,19 @@ public struct ConfigDocument: Equatable, Sendable {
             try Self.validateKey(key)
             if source != "Key", AccessProtocol(key: key)?.rawValue != source { throw ProfileError.invalid("AccessKey.\(source)") }
         }
-        if explicit {
+        if explicit, !isWireGuard {
             guard let type = value("AccessKey", "Type"), AccessProtocol(explicitType: type) != nil else { throw ProfileError.invalid("AccessKey.Type") }
             guard !(value("AccessKey", "Server") ?? "").isEmpty else { throw ProfileError.missing("Server") }
             guard let port = Int(value("AccessKey", "Port") ?? ""), (1...65535).contains(port) else { throw ProfileError.invalid("Port") }
+            if accessProtocol == .vless {
+                if value("AccessKey", "Network") == "ws", value("AccessKey", "Security") == "reality" {
+                    throw ProfileError.invalid("VLESS.WebSocketSecurity")
+                }
+                if let earlyData = value("AccessKey", "WSEarlyData"), !earlyData.isEmpty,
+                   !(0...8192).contains(Int(earlyData) ?? -1) {
+                    throw ProfileError.invalid("WSEarlyData")
+                }
+            }
         }
         if let mtu = value("Interface", "MTU"), !(1280...1500).contains(Int(mtu) ?? 0) { throw ProfileError.invalid("MTU") }
         if let dns = value("Interface", "DNS") {
@@ -386,18 +441,7 @@ public struct ConfigDocument: Equatable, Sendable {
         for rule in rules {
             if !rule.enabled { continue }
             guard ["proxy", "direct", "block"].contains(rule.action), !rule.destination.trimmingCharacters(in: .whitespaces).isEmpty else { throw ProfileError.invalid("Rule") }
-            if rule.type == "CIDR" {
-                for part in rule.destination.split(separator: ",", omittingEmptySubsequences: false) {
-                    let parts = part.trimmingCharacters(in: .whitespaces).split(separator: "/", omittingEmptySubsequences: false)
-                    guard (1...2).contains(parts.count) else { throw ProfileError.invalid("CIDR") }
-                    var ipv4 = in_addr(); var ipv6 = in6_addr()
-                    let v4 = inet_pton(AF_INET, String(parts[0]), &ipv4) == 1
-                    guard v4 || inet_pton(AF_INET6, String(parts[0]), &ipv6) == 1 else { throw ProfileError.invalid("CIDR") }
-                    if parts.count == 2, !(0...(v4 ? 32 : 128)).contains(Int(parts[1]) ?? -1) { throw ProfileError.invalid("CIDR") }
-                }
-            } else if rule.destination.contains("*") || rule.destination.contains(where: { $0.isWhitespace }) {
-                throw ProfileError.invalid("Domain")
-            }
+            _ = try rule.validatedDestination()
         }
     }
 
@@ -413,6 +457,23 @@ public struct ConfigDocument: Equatable, Sendable {
               !key.contains(where: { $0.isWhitespace }) else { throw ProfileError.invalid("AccessKey") }
     }
 
+    private static let matchers = ["CIDR", "Domain", "GeoIP", "GeoSite"]
+
+    /// Connection preflight follows Core's active sections. Commented headers are editor markers only.
+    public var activeRoutingMatchers: [[String]] {
+        var matchers: [[String]] = []
+        var inRule = false
+        for line in lines {
+            if let header = Self.header(line) {
+                inRule = header == "Rule"
+                if inRule { matchers.append([]) }
+            } else if inRule, let key = (try? Self.pair(line))?.0, Self.matchers.contains(key) {
+                matchers[matchers.count - 1].append(key)
+            }
+        }
+        return matchers
+    }
+
     public var rules: [RoutingRule] {
         ruleRanges.enumerated().map { offset, range in
             let enabled = Self.header(lines[range.lowerBound]) == "Rule"
@@ -421,7 +482,8 @@ public struct ConfigDocument: Equatable, Sendable {
                 return try? Self.pair(clean)
             }
             let values = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
-            return RoutingRule(id: offset, enabled: enabled, type: values["CIDR"] == nil ? "Domain" : "CIDR", destination: values["CIDR"] ?? values["Domain"] ?? "", action: values["Action"] ?? "proxy")
+            let type = Self.matchers.first { values[$0] != nil } ?? "Domain"
+            return RoutingRule(id: offset, enabled: enabled, type: type, destination: values[type] ?? "", action: values["Action"] ?? "proxy")
         }
     }
 
@@ -435,7 +497,7 @@ public struct ConfigDocument: Equatable, Sendable {
         for (key, value) in [(rule.type, rule.destination), ("Action", rule.action)] {
             if key == "Action" && original.action == value { continue }
             if key != "Action" && original.type == key && original.destination == value { continue }
-            let candidates = key == "Action" ? ["Action"] : ["CIDR", "Domain"]
+            let candidates = key == "Action" ? ["Action"] : Self.matchers
             if let index = block.indices.first(where: { candidates.contains((try? Self.pair(block[$0]))?.0 ?? "") }) {
                 if (try? Self.pair(block[index]))?.0 != key || (try? Self.pair(block[index]))?.1 != value {
                     block[index] = replacement("\(key) = \(Self.encode(value))", for: block[index])
@@ -452,6 +514,15 @@ public struct ConfigDocument: Equatable, Sendable {
             }
         }
         lines.replaceSubrange(range, with: block)
+    }
+
+    public static let lanPrefixes = "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7"
+
+    public mutating func insertLANBypass() {
+        guard formEditingIssue == nil else { return }
+        let index = ruleRanges.first?.lowerBound ?? lines.endIndex
+        let block = ["[Rule]", "CIDR = " + Self.lanPrefixes, "Action = direct"].map { $0 + newline }
+        lines.insert(contentsOf: block, at: index)
     }
 
     public mutating func addRule() {

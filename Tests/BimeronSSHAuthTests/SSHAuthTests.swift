@@ -164,3 +164,56 @@ final class SSHAuthTests: XCTestCase {
         }
     }
 }
+
+extension SSHAuthTests {
+    func testMissingWindowPermanentlyRejectsAttempt() throws {
+        var state = SSHAuthState(scope: try scope())
+        try observe(challenge(), in: &state)
+        XCTAssertThrowsError(try state.requestForPresentation(guiAvailable: false, now: start)) {
+            XCTAssertEqual($0 as? SSHAuthError, .presentationUnavailable)
+        }
+        XCTAssertNil(state.challenge)
+        XCTAssertThrowsError(try observe(challenge(), in: &state))
+    }
+
+    func testSameIDAcrossSessionsAndOneShotSubmission() throws {
+        let first = try scope()
+        let second = try SSHAuthScope(attempt: first.attempt, instance: first.instance, session: "second")
+        var old = SSHAuthState(scope: first)
+        var current = SSHAuthState(scope: second)
+        try observe(challenge(), in: &old)
+        try observe(challenge(), in: &current)
+        let stale = try XCTUnwrap(old.requestForPresentation(guiAvailable: true, now: start))
+        let live = try XCTUnwrap(current.requestForPresentation(guiAvailable: true, now: start))
+        XCTAssertNotEqual(stale.id, live.id)
+        XCTAssertFalse(current.cancelIfPending(stale))
+        XCTAssertThrowsError(try current.consume(stale, answers: ["fixture"], currentScope: second, now: start))
+        XCTAssertThrowsError(try current.consume(live, answers: [], currentScope: second, now: start))
+        try current.consume(live, answers: ["fixture"], currentScope: second, now: start)
+        XCTAssertNil(current.challenge)
+        XCTAssertThrowsError(try current.consume(live, answers: ["fixture"], currentScope: second, now: start))
+        XCTAssertThrowsError(try old.consume(stale, answers: ["fixture"], currentScope: first,
+                                             now: start.addingTimeInterval(120)))
+        XCTAssertNil(old.challenge)
+    }
+
+    func testClosingReplacedSheetCannotCancelNewPrompt() throws {
+        var state = SSHAuthState(scope: try scope())
+        try observe(challenge(), in: &state)
+        let first = try XCTUnwrap(state.requestForPresentation(guiAvailable: true, now: start))
+        try observe(challenge(id: String(repeating: "b", count: 32)), in: &state)
+        let next = try XCTUnwrap(state.requestForPresentation(guiAvailable: true, now: start))
+        XCTAssertFalse(state.cancelIfPending(first))
+        XCTAssertTrue(state.cancelIfPending(next))
+        XCTAssertNil(state.challenge)
+        XCTAssertFalse(state.cancelIfPending(next))
+    }
+
+    func testEchoOnlyForExplicitInteractiveFields() throws {
+        for kind in SSHAuthChallenge.Kind.allCases {
+            let value = try SSHAuthChallenge(id: id, kind: kind.rawValue, prompts: ["Name", "Code"], echo: [true, false])
+            XCTAssertEqual(value.allowsEcho(at: 0), kind == .keyboardInteractive)
+            XCTAssertFalse(value.allowsEcho(at: 1))
+        }
+    }
+}

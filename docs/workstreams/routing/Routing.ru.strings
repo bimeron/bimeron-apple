@@ -1,0 +1,25 @@
+/* A02 integration. Merge these keys into Resources/ru.lproj/Localizable.strings. */
+"New local-network bypass rules are inserted first. Imported rules keep their relative order." = "Новые правила обхода локальной сети добавляются в начало. Порядок импортированных правил сохраняется.";
+"Edited IP literals use /32 or /128." = "При изменении IP-адреса без префикса добавляется /32 или /128.";
+"WireGuard and AmneziaWG support only IP / CIDR and Domain rules. Disable this rule or change its type." = "WireGuard и AmneziaWG поддерживают только правила IP / CIDR и «Домен». Отключите правило или измените его тип.";
+"Disabled IPv6 takes precedence. Tunnel traffic needs an interface address of the same family." = "Запрет IPv6 имеет приоритет. Для трафика через туннель нужен адрес интерфейса того же семейства.";
+"Traffic outside AllowedIPs can go directly. With IPv4-only coverage, this fallback blocks IPv6." = "Трафик вне AllowedIPs может идти напрямую. При покрытии только IPv4 запасное действие блокирует IPv6.";
+"Invalid routing destination" = "Недопустимое назначение правила";
+"When no rule matches, the default action applies." = "Если ни одно правило не совпало, применяется действие по умолчанию.";
+"Only AllowedIPs determine which destinations use the tunnel. Saved rules are inactive." = "Только AllowedIPs определяет, какие назначения используют туннель. Сохранённые правила не действуют.";
+"Rules decide first. Traffic selected for the tunnel goes directly outside AllowedIPs." = "Сначала применяются правила. Трафик для туннеля вне AllowedIPs идёт напрямую.";
+"Rules decide first. Traffic selected for the tunnel is blocked outside AllowedIPs." = "Сначала применяются правила. Трафик для туннеля вне AllowedIPs блокируется.";
+"Rules decide first. Traffic selected for the tunnel ignores AllowedIPs." = "Сначала применяются правила. Трафик для туннеля не ограничен AllowedIPs.";
+"AllowedIPs covers all addresses, so the first three options behave the same." = "AllowedIPs покрывает все адреса, поэтому первые три варианта работают одинаково.";
+"Routing limits" = "Ограничения маршрутизации";
+"SOCKS GeoIP uses known IPs without local DNS lookup." = "SOCKS GeoIP использует известные IP-адреса без локальных запросов DNS.";
+"All AllowedIPs networks" = "Все сети AllowedIPs";
+"AllowedIPs not set" = "AllowedIPs не указано";
+"AllowedIPs is empty" = "Список AllowedIPs пуст";
+"Invalid AllowedIPs prefixes" = "Недопустимые префиксы AllowedIPs";
+"Routing rules unavailable" = "Правила маршрутизации недоступны";
+"Correct the configuration in Raw to edit routing rules." = "Чтобы редактировать правила маршрутизации, исправьте конфигурацию в Raw.";
+"The form cannot determine the rule order or default action until Raw is corrected." = "Пока конфигурация в Raw не исправлена, форма не может определить порядок правил и действие по умолчанию.";
+"Set AllowedIPs in the WireGuard profile before connecting." = "Перед подключением укажите AllowedIPs в профиле WireGuard.";
+"Countries (GeoIP)" = "Страны (GeoIP)";
+"Sites (GeoSite)" = "Сайты (GeoSite)";
