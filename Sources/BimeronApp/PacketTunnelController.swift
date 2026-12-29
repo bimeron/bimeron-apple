@@ -42,6 +42,8 @@ import Foundation
     private(set) var stopTarget: TunnelStopTarget?
     private let issueTicket: (String) throws -> Void
     private var refreshGeneration = 0
+    private(set) var operationStage: TunnelOperationDiagnostic.Stage = .managers
+    private(set) var disconnectDiagnostic: String?
     private var recoveredSave: TunnelStopTarget?
     private var initialConfigurationID: String?
     private var retiredProfiles: (successor: String, ids: Set<String>)?
@@ -156,7 +158,9 @@ import Foundation
         try await Task.detached { try profile(at: file, expected: expected) }.value
     }
 
-    func refresh() async throws {
+    func refresh(startDeadline: TunnelDeadline? = nil) async throws {
+        operationStage = .managers
+        disconnectDiagnostic = nil
         refreshGeneration += 1
         let generation = refreshGeneration
         reachable = false
@@ -182,8 +186,12 @@ import Foundation
                 // Avoid waking a stopped provider every second once its final receipt is known.
                 if session.status != .disconnected || matchingRecord()?.state != .confirmed {
                     systemAck.invalidate()
+                    operationStage = .credential
                     let credential = try systemAck.credential(for: id)
-                    let reply = try await send(Data("ack-v1:".utf8) + credential.token, to: session)
+                    operationStage = .acknowledgement
+                    let reply = try await SystemTunnelAck.readReply(startDeadline: startDeadline) { end in
+                        try await send(Data("ack-v1:".utf8) + credential.token, to: session, until: end)
+                    }
                     try Task.checkCancellation()
                     guard generation == refreshGeneration else { throw CancellationError() }
                     try systemAck.accept(reply, id: id, pending: credential.pending)
@@ -224,6 +232,7 @@ import Foundation
         if state == .stopped, let connection = manager?.connection {
             let expected = matchingRecord()?.identity
             do {
+                operationStage = .disconnect
                 try await connection.fetchLastDisconnectError()
                 try Task.checkCancellation()
                 guard generation == refreshGeneration else { throw CancellationError() }
@@ -235,6 +244,7 @@ import Foundation
                 guard manager?.connection === connection, connection.status == .disconnected ||
                       connection.status == .invalid else { throw CancellationError() }
                 state = .failed
+                disconnectDiagnostic = TunnelOperationDiagnostic.failure(stage: .disconnect, error: error)
                 reason = Self.disconnectReason(for: error, expected: expected,
                                                current: matchingRecord()?.identity)
             }
@@ -265,14 +275,16 @@ import Foundation
 
     func start(file: URL, libraryID: UUID, original: Data, prepared: Data,
                predecessor: TunnelIdentity?, deadline: TunnelDeadline) async throws {
+        operationStage = .admission
         try deadline.check()
         try GeoTunnelAdmission.requireVerifiedAccess(for: ConfigDocument(data: prepared))
         revokeDiagnostics()
         revokeProviderPromptChannel()
         statisticsGeneration += 1
         systemAck?.invalidate()
-        try await refresh()
+        try await refresh(startDeadline: deadline)
         try deadline.check()
+        operationStage = .predecessor
         if manager == nil, reader.hasStaleRecordWithoutManager() {
             try reader.resetStaleRecordWithoutManager()
             try deadline.check()
@@ -318,6 +330,7 @@ import Foundation
               libraryID == UUID(uuidString: file.deletingPathExtension().lastPathComponent) else {
             throw NEVPNError(.configurationInvalid)
         }
+        operationStage = .profile
         let profile = try await Self.prepareProfile(at: file, expected: original)
         try deadline.check()
         guard initial ? manager == nil : (manager?.connection.status == .disconnected &&
@@ -329,6 +342,7 @@ import Foundation
         let oldID = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["profile_id"] as? String
         let id = oldID ?? UUID().uuidString
         try deadline.check()
+        operationStage = .credential
         let token = try systemAck?.credential(for: id, create: initial).token
         if systemAck == nil { try PacketTunnelProfileStore.write(id, profile.data) }
         let configuration = NETunnelProviderProtocol()
@@ -344,6 +358,7 @@ import Foundation
         manager.isEnabled = true
         do {
             try deadline.check()
+            operationStage = .save
             do { try await manager.saveToPreferences() }
             catch {
                 try deadline.check()
@@ -361,15 +376,18 @@ import Foundation
         do {
             // Reload the saved configuration before starting, as required by NE.
             try deadline.check()
+            operationStage = .reload
             try await manager.loadFromPreferences()
             try deadline.check()
             guard let session = manager.connection as? NETunnelProviderSession else { throw NEVPNError(.configurationInvalid) }
             try deadline.check()
+            operationStage = .revalidate
             let revalidated = try await Self.prepareProfile(at: file, expected: original)
             try deadline.check()
             guard configurationID == id, session.status == .disconnected, revalidated.data == prepared else {
                 throw NEVPNError(.configurationInvalid)
             }
+            operationStage = .options
             var options = try reader.options(for: previous, initial: initial)
             if let token { options["ack_token"] = token as NSData }
             options["profile_data"] = profile.data as NSData
@@ -382,6 +400,7 @@ import Foundation
             promptStartup.prepare(enabled: ProviderPromptChannel.runtimeEnabled, configurationID: id,
                                   sessionID: ObjectIdentifier(session))
             do {
+                operationStage = .dispatch
                 try session.startTunnel(options: options)
                 systemAck?.invalidate()
             } catch {
@@ -717,29 +736,8 @@ import Foundation
 
     private func send(_ request: Data, to session: NETunnelProviderSession,
                       until deadline: ContinuousClock.Instant = .now + .seconds(3)) async throws -> Data? {
-        // A provider that exits without replying must not stall the GUI monitor.
-        return try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
-            let timeout = Task { @MainActor in
-                try? await Task.sleep(until: deadline, clock: .continuous)
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(throwing: CocoaError(.xpcConnectionInterrupted))
-            }
-            do {
-                try session.sendProviderMessage(request) { data in
-                    Task { @MainActor in
-                        guard !resumed else { return }
-                        resumed = true
-                        timeout.cancel()
-                        continuation.resume(returning: data)
-                    }
-                }
-            } catch {
-                resumed = true
-                timeout.cancel()
-                continuation.resume(throwing: error)
-            }
+        try await TunnelProviderMessage.read(until: deadline) { reply in
+            try session.sendProviderMessage(request, responseHandler: reply)
         }
     }
 }

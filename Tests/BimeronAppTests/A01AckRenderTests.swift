@@ -13,7 +13,7 @@ import Testing
         throw TunnelBarrierError.unconfirmed
     }
 
-    let owner = TunnelIdentity(profileID: UUID(), attemptID: UUID(), instanceID: UUID())
+    let owner: TunnelIdentity
     let usesPacketTunnel = true
     let reachable = true
     var active = true
@@ -23,7 +23,10 @@ import Testing
         .init(configurationID: owner.profileID.uuidString, identity: owner)
     }
     let connection: CoreConnection
-    init(connection: CoreConnection) { self.connection = connection }
+    init(connection: CoreConnection, owner: TunnelIdentity = .init(profileID: UUID(), attemptID: UUID(), instanceID: UUID())) {
+        self.connection = connection
+        self.owner = owner
+    }
 
     var cleanup = PacketTunnelCleanup.pending
     var canStart: Bool {
@@ -38,7 +41,7 @@ import Testing
         cleanup = reader.cleanup(for: owner, disconnected: disconnected)
         active = !disconnected
         connection.observePacketCleanup(cleanup, state: disconnected ? .stopped : .stopping,
-                                        active: active, reachable: reachable)
+                                        active: active, reachable: reachable, target: stopTarget)
         if disconnected { activeProfileID = nil }
     }
 
@@ -158,4 +161,123 @@ import Testing
     connection.observePacketStopFailure()
     #expect(connection.recoveryReasonKey ==
             "Core could not finish stopping the connection. Check the failure reason and connection status.")
+}
+
+@Test(arguments: ["late", "timeout", "noReply", "active", "foreignAck", "otherAttempt", "foreignAlert", "replacedAlert"])
+@MainActor func recoveryFailureWaitsForExactLateConfirmationWithoutConnecting(scenario: String) async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let settings = try IsolatedAppSettings()
+    let owner = TunnelIdentity(profileID: UUID(), attemptID: UUID(), instanceID: UUID())
+    let target = TunnelStopTarget(configurationID: owner.profileID.uuidString, identity: owner)
+    var requests = 0
+    let connection = CoreConnection(recoveryFixture: (target, scenario == "timeout" ? .milliseconds(30) : .seconds(2), { expected in
+        #expect(expected == target)
+        requests += 1
+        if scenario == "timeout" { try await Task.sleep(for: .seconds(5)) }
+        throw TunnelBarrierError.unconfirmed
+    }))
+    let transport = AckRenderTransport(connection: connection, owner: owner)
+    let library = ProfileLibrary(directory: root)
+    let a = try await library.add(ConfigDocument.new(name: "Previous", key: "socks5://localhost:1080"))
+    let b = try await library.add(ConfigDocument.new(name: "Other", key: "socks5://localhost:1080"))
+    let model = AppModel(library: library, coreCLI: nil, defaults: settings.defaults,
+                         connection: connection, vpn: transport)
+    await model.load()
+    try transport.observe(transport.record(.stopping), disconnected: true)
+    #expect(model.profilesStatusKey == "VPN recovery required")
+    #expect(model.canRecover)
+    model.recoverVPN(expected: target)
+    await model.vpnCommand?.value
+    let waiting = model.t("Waiting for VPN cleanup confirmation. Check the tunnel status before retrying.")
+    #expect(model.alertMessage == waiting)
+    #expect(model.commandErrorKey != nil)
+
+    model.alertMessage = nil
+    for profile in [a, b] {
+        model.selectedID = profile.id
+        #expect(model.action(for: profile.id) == nil)
+        #expect(connection.confirmedCleanupTarget == nil)
+    }
+    // Replacing an alert, even with identical text, transfers ownership to its new producer.
+    if scenario == "foreignAlert" { model.alertMessage = "Unrelated warning" }
+    if scenario == "replacedAlert" { model.alertMessage = waiting }
+    if scenario == "late" {
+        // Retry owns a fresh error presentation for the same attempt.
+        model.recoverVPN(expected: target)
+        await model.vpnCommand?.value
+        #expect(model.alertMessage == waiting)
+    }
+    switch scenario {
+    case "noReply": try transport.observe(nil, disconnected: true)
+    case "active": try transport.observe(transport.record(.confirmed), disconnected: false)
+    case "otherAttempt":
+        let other = TunnelStopTarget(configurationID: target.configurationID,
+                                     identity: .init(profileID: owner.profileID, attemptID: UUID(), instanceID: owner.instanceID))
+        connection.observePacketCleanup(.confirmed, state: .stopped, active: false, reachable: true, target: other)
+    case "foreignAck":
+        let foreign = TunnelAck(profile_id: owner.profileID, attempt_id: UUID(), instance_id: owner.instanceID,
+                                state: .confirmed, reason: nil)
+        try transport.observe(foreign, disconnected: true)
+    default: try transport.observe(transport.record(.confirmed), disconnected: true)
+    }
+    model.reconcileRecoveryFailure()
+    #expect(requests == (scenario == "late" ? 2 : 1))
+    #expect(model.vpnCommand == nil)
+    if ["noReply", "active", "foreignAck", "otherAttempt"].contains(scenario) {
+        #expect(model.commandErrorKey != nil)
+        #expect(connection.confirmedCleanupTarget != target)
+    } else {
+        #expect(model.commandErrorKey == nil)
+        #expect(!model.canRecover)
+        #expect(model.profilesStatusKey == "Not connected")
+        if scenario == "foreignAlert" { #expect(model.alertMessage == "Unrelated warning") }
+        else if scenario == "replacedAlert" { #expect(model.alertMessage == waiting) }
+        else {
+            #expect(model.alertMessage == nil)
+            for profile in [a, b] { #expect(model.action(for: profile.id) == .connect(profile, nil)) }
+        }
+    }
+}
+
+@Test @MainActor func profilesKeepActiveAndNormalStoppingStatus() throws {
+    let settings = try IsolatedAppSettings()
+    let connection = CoreConnection()
+    let transport = AckRenderTransport(connection: connection)
+    let model = AppModel(coreCLI: nil, defaults: settings.defaults, connection: connection, vpn: transport)
+    connection.observePacketCleanup(nil, state: .connected, active: true, reachable: true)
+    #expect(model.profilesStatusKey == "Connected")
+    #expect(!model.canRecover)
+    try transport.observe(transport.record(.stopping), disconnected: false)
+    #expect(model.profilesStatusKey == "Disconnecting…")
+    #expect(!model.canRecover)
+    try transport.observe(transport.record(.stopping), disconnected: true)
+    #expect(model.profilesStatusKey == "VPN recovery required")
+    #expect(model.canRecover)
+    for (language, text) in [("en", "Disconnecting; cleanup pending"), ("ru", "Отключение; ожидается очистка")] {
+        #expect(Localization.text("Core: stopping; cleanup pending", language: language) == text)
+        #expect(Localization.text("VPN recovery required", language: language) != "")
+    }
+}
+
+@Test(arguments: [false, true])
+@MainActor func recoveryCompletionPreservesWarningPresentedWhileWaiting(succeeds: Bool) async throws {
+    let settings = try IsolatedAppSettings()
+    let owner = TunnelIdentity(profileID: UUID(), attemptID: UUID(), instanceID: UUID())
+    let target = TunnelStopTarget(configurationID: owner.profileID.uuidString, identity: owner)
+    var presentWarning: () -> Void = {}
+    let connection = CoreConnection(recoveryFixture: (target, .seconds(2), { _ in
+        presentWarning()
+        if !succeeds { throw TunnelBarrierError.unconfirmed }
+    }))
+    let transport = AckRenderTransport(connection: connection, owner: owner)
+    let model = AppModel(coreCLI: nil, defaults: settings.defaults, connection: connection, vpn: transport)
+    presentWarning = { model.alertMessage = "Unrelated warning" }
+    try transport.observe(transport.record(.stopping), disconnected: true)
+    model.recoverVPN(expected: target)
+    await model.vpnCommand?.value
+    #expect(model.alertMessage == "Unrelated warning")
+    try transport.observe(transport.record(.confirmed), disconnected: true)
+    model.reconcileRecoveryFailure()
+    #expect(model.alertMessage == "Unrelated warning")
 }

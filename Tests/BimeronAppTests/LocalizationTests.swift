@@ -73,7 +73,11 @@ import Testing
     for key in keys {
         let english = Localization.text(key, language: "en")
         let russian = Localization.text(key, language: "ru")
-        #expect(english == key)
+        if key == "Bimeron needs administrator approval to install and start its development Core." {
+            #expect(english == key)
+        } else {
+            #expect(!english.contains("Core") && !russian.contains("Core"))
+        }
         #expect(russian != english, "Missing Russian translation: \(key)")
     }
 }

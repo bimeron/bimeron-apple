@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main struct BimeronApp: App {
+struct BimeronApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
     private var model: AppModel { appDelegate.model }

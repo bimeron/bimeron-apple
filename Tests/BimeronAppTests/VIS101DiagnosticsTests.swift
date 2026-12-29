@@ -56,10 +56,11 @@ import Testing
     let model = AppModel(library: ProfileLibrary(directory: root.appending(path: "profiles")), coreCLI: nil,
                          defaults: settings.defaults, preferredLanguages: [language],
                          connection: connection, xrayStore: store)
-    #expect(model.canRefreshVPNStatus)
+    #expect(!model.canRefreshVPNStatus)
+    #expect(model.profilesStatusKey == "Checking VPN status…")
     try captureVIS101Profiles(model, name: "218-status-unknown-\(language)")
 
-    await model.refreshVPNStatus()
+    await connection.refresh()
     #expect(connection.state == .stopped)
     #expect(!model.canRefreshVPNStatus)
     try captureVIS101Profiles(model, name: "218-status-resolved-\(language)")

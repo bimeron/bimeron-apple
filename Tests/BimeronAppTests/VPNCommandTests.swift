@@ -417,7 +417,7 @@ import Testing
         #expect(model.alertMessage == model.t("VPN recovery verified."))
         #expect(model.alertTitle == model.t("VPN Recovery"))
     case "failure":
-        #expect(model.alertMessage == model.t("VPN recovery could not be confirmed. Check the tunnel status and retry."))
+        #expect(model.alertMessage == model.t("Waiting for VPN cleanup confirmation. Check the tunnel status before retrying."))
         #expect(model.alertTitle == model.t("Error"))
     default:
         #expect(model.alertMessage == model.t("Tunnel status changed. Check again."))

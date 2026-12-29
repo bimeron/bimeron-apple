@@ -270,21 +270,21 @@
 "SSH file is not readable by this app." = "Это приложение не может прочитать SSH-файл.";
 "SSH file checks verify this app’s current read access only, not daemon access or host trust." = "Проверка SSH-файлов подтверждает только текущий доступ этого приложения для чтения, а не доступ демона или доверие к серверу.";
 
-"Core: unknown or unavailable" = "Core: состояние неизвестно или недоступен";
+"Core: unknown or unavailable" = "Состояние подключения неизвестно или недоступно";
 
-"Core: disconnected" = "Core: отключён";
+"Core: disconnected" = "Не подключено";
 
-"Core: connected" = "Core: подключён";
+"Core: connected" = "Подключено";
 
-"Core: connecting" = "Core: подключение";
+"Core: connecting" = "Подключение…";
 
-"Core: reconnecting" = "Core: переподключение";
+"Core: reconnecting" = "Переподключение…";
 
-"Core: stopping; cleanup pending" = "Core: остановка; ожидается очистка";
+"Core: stopping; cleanup pending" = "Отключение; ожидается очистка";
 
-"Core: error; cleanup unconfirmed" = "Core: ошибка; очистка не подтверждена";
+"Core: error; cleanup unconfirmed" = "Ошибка подключения; очистка не подтверждена";
 
-"Core: connection failed" = "Core: ошибка подключения";
+"Core: connection failed" = "Ошибка подключения";
 
 
 
@@ -296,10 +296,10 @@
 
 
 
-"Administrator approval was cancelled. Core was not started." = "Запрос прав администратора отменён. Core не запущен.";
-"Core could not be installed or launched. Check administrator access and the app bundle." = "Не удалось установить или запустить Core. Проверьте права администратора и приложение.";
-"Core did not become ready in time. Try Start again." = "Core не ответил вовремя. Нажмите «Запустить» ещё раз.";
-"A different or incompatible Core is running. Stop it explicitly before trying again." = "Запущен другой или несовместимый Core. Остановите его перед повторной попыткой.";
+"Administrator approval was cancelled. Core was not started." = "Запрос прав администратора отменён. Служба подключения не запущена.";
+"Core could not be installed or launched. Check administrator access and the app bundle." = "Не удалось установить или запустить службу подключения. Проверьте права администратора и приложение.";
+"Core did not become ready in time. Try Start again." = "Служба подключения не ответила вовремя. Нажмите «Запустить» ещё раз.";
+"A different or incompatible Core is running. Stop it explicitly before trying again." = "Запущена другая или несовместимая служба подключения. Остановите её перед повторной попыткой.";
 "Core reachable" = "Core доступен";
 "Core unavailable" = "Core недоступен";
 
@@ -308,14 +308,14 @@
 "Not connected" = "Не подключено";
 "Select a profile and press Start." = "Выберите профиль и нажмите «Запустить».";
 
-"Core rejected the configuration. Edit or validate the selected profile before trying again." = "Core отклонил конфигурацию. Измените или проверьте выбранный профиль перед повторной попыткой.";
-"IKEv2 is unavailable through daemon Start. Select another protocol." = "Запуск IKEv2 через службу Core недоступен. Выберите другой протокол.";
-"Core could not finish stopping the connection. Check the failure reason and connection status." = "Core не удалось завершить остановку подключения. Проверьте причину ошибки и состояние подключения.";
-"Core could not start the connection. Check the failure reason before trying again." = "Core не удалось запустить подключение. Проверьте причину ошибки перед повторной попыткой.";
+"Core rejected the configuration. Edit or validate the selected profile before trying again." = "Конфигурация отклонена. Измените или проверьте выбранный профиль перед повторной попыткой.";
+"IKEv2 is unavailable through daemon Start. Select another protocol." = "Запуск IKEv2 через службу недоступен. Выберите другой протокол.";
+"Core could not finish stopping the connection. Check the failure reason and connection status." = "Не удалось завершить отключение. Проверьте причину ошибки и состояние подключения.";
+"Core could not start the connection. Check the failure reason before trying again." = "Не удалось запустить подключение. Проверьте причину ошибки перед повторной попыткой.";
 "A connection is already running. Stop it before starting another." = "Подключение уже запущено. Остановите его перед запуском другого.";
 "The connection changed before the request completed. Check its current status and try again." = "Подключение изменилось до завершения запроса. Проверьте его текущее состояние и повторите попытку.";
-"Core is shutting down. Wait for it to stop, then try Start again." = "Core завершает работу. Дождитесь остановки и снова нажмите «Запустить».";
-"Core could not complete the request. Check the connection status before trying again." = "Core не удалось выполнить запрос. Проверьте состояние подключения перед повторной попыткой.";
+"Core is shutting down. Wait for it to stop, then try Start again." = "Служба подключения завершает работу. Дождитесь остановки и снова нажмите «Запустить».";
+"Core could not complete the request. Check the connection status before trying again." = "Не удалось выполнить запрос. Проверьте состояние подключения перед повторной попыткой.";
 
 "Core running" = "Core запущен";
 "Core not running" = "Core не запущен";
@@ -909,3 +909,8 @@
 "Could not enable the VPN extension. Check permissions in System Settings and try again." = "Не удалось включить расширение VPN. Проверьте разрешения в Системных настройках и повторите попытку.";
 "Enable VPN extension" = "Включить расширение VPN";
 "Cannot verify the VPN session. Retry after unlocking your Mac. If needed, remove only the disconnected Bimeron Direct VPN configuration in System Settings." = "Не удалось проверить сеанс VPN. Разблокируйте Mac и повторите попытку. При необходимости удалите в Системных настройках только отключённую конфигурацию VPN Bimeron Direct.";
+
+"VPN recovery required" = "Требуется восстановление VPN";
+"Waiting for VPN cleanup confirmation. Check the tunnel status before retrying." = "Ожидается подтверждение очистки VPN. Проверьте состояние туннеля перед повторной попыткой.";
+
+"Bimeron uses this extension to route traffic through the VPN connection you choose." = "Bimeron использует это расширение для передачи трафика через выбранное вами VPN-подключение.";

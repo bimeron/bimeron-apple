@@ -2,8 +2,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 : "${BIMERON_CORE_SOURCE:?Set BIMERON_CORE_SOURCE to the read-only Core Git repository}"
-if [ "$#" -ne 0 ] && { [ "$#" -ne 2 ] || [ "$1" != "--local-core-revision" ]; }; then
-    echo "Expected --local-core-revision COMMIT" >&2
+if [ "$#" -eq 1 ] && [ "$1" = "--universal2" ]; then
+    case "$(uname -m)" in arm64) other=x86_64 ;; x86_64) other=arm64 ;; *) exit 1 ;; esac
+    swift build -c release --arch "$other"
+    bin=$(swift build -c release --arch "$other" --show-bin-path)
+elif [ "$#" -ne 0 ] && { [ "$#" -ne 2 ] || [ "$1" != "--local-core-revision" ]; }; then
+    echo "Expected --local-core-revision COMMIT or --universal2" >&2
     exit 2
 fi
 swift build -c release
@@ -18,6 +22,10 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp .build/release/CoreDetach "$CONTENTS/MacOS/bimeron-detach"
 cp .build/release/Bimeron "$CONTENTS/MacOS/Bimeron"
 cp -R .build/release/Bimeron_BimeronApp.bundle "$CONTENTS/Resources/"
+if [ "$#" -eq 1 ]; then
+    lipo -create "$CONTENTS/MacOS/Bimeron" "$bin/Bimeron" -output "$CONTENTS/MacOS/Bimeron"
+    lipo -create "$CONTENTS/MacOS/bimeron-detach" "$bin/CoreDetach" -output "$CONTENTS/MacOS/bimeron-detach"
+fi
 cp Sources/BimeronApp/Resources/Brand/bimeron.icns "$CONTENTS/Resources/bimeron.icns"
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 cat > "$CONTENTS/Info.plist" <<PLIST
@@ -51,6 +59,8 @@ PYCODE
 touch "$APP"
 if [ "$#" -eq 2 ]; then
     set -- --intermediate-cli-revision "$2"
+else
+    set --
 fi
 python3 scripts/check-app-bundle.py "$APP" "$@"
 echo "$APP"

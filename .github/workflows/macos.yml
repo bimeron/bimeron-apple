@@ -50,6 +50,7 @@ jobs:
           python3 scripts/test-core-revision.py
           python3 scripts/test-check-app-bundle.py
           python3 scripts/test-direct.py
+          python3 scripts/test-direct-activation.py
           python3 scripts/test-macos-command-exclusions.py
       - name: Read the reviewed Core revision
         id: core
@@ -85,10 +86,14 @@ jobs:
           echo "BIMERON_A06_XRAY_CLI=$cli" >> "$GITHUB_ENV"
           echo "BIMERON_CORE_EXECUTABLE=$cli" >> "$GITHUB_ENV"
           echo "BIMERON_A11_GEO_CLI=$cli" >> "$GITHUB_ENV"
-      - name: Build and verify the unsigned direct image
+      - name: Build and verify the unsigned Universal 2 direct image
         env:
           BIMERON_CORE_SOURCE: ${{ github.workspace }}/.core-source
-        run: python3 scripts/build-direct.py "$RUNNER_TEMP/bimeron-direct-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --build 1 --unsigned-staging
+        run: |
+          direct_stage="$RUNNER_TEMP/bimeron-direct-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python3 scripts/build-direct.py "$direct_stage" --build 1 --unsigned-staging --universal2
+          BIMERON_DIRECT_TEST_APP="$direct_stage/image/Bimeron Direct.app" python3 scripts/test-direct.py
+          BIMERON_DIRECT_TEST_APP="$direct_stage/image/Bimeron Direct.app" BIMERON_DIRECT_TEST_RIGHTS="$direct_stage/provider" python3 scripts/test-direct-activation.py
       - name: Test
         # AppKit rendering and deadline-sensitive fixtures share the main actor.
         run: swift test --no-parallel

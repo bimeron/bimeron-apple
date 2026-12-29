@@ -270,21 +270,21 @@
 "SSH file is not readable by this app." = "SSH file is not readable by this app.";
 "SSH file checks verify this app’s current read access only, not daemon access or host trust." = "SSH file checks verify this app’s current read access only, not daemon access or host trust.";
 
-"Core: unknown or unavailable" = "Core: unknown or unavailable";
+"Core: unknown or unavailable" = "Connection status unknown or unavailable";
 
-"Core: disconnected" = "Core: disconnected";
+"Core: disconnected" = "Not connected";
 
-"Core: connected" = "Core: connected";
+"Core: connected" = "Connected";
 
-"Core: connecting" = "Core: connecting";
+"Core: connecting" = "Connecting…";
 
-"Core: reconnecting" = "Core: reconnecting";
+"Core: reconnecting" = "Reconnecting…";
 
-"Core: stopping; cleanup pending" = "Core: stopping; cleanup pending";
+"Core: stopping; cleanup pending" = "Disconnecting; cleanup pending";
 
-"Core: error; cleanup unconfirmed" = "Core: error; cleanup unconfirmed";
+"Core: error; cleanup unconfirmed" = "Connection error; cleanup unconfirmed";
 
-"Core: connection failed" = "Core: connection failed";
+"Core: connection failed" = "Connection failed";
 
 
 
@@ -296,10 +296,10 @@
 
 
 
-"Administrator approval was cancelled. Core was not started." = "Administrator approval was cancelled. Core was not started.";
-"Core could not be installed or launched. Check administrator access and the app bundle." = "Core could not be installed or launched. Check administrator access and the app bundle.";
-"Core did not become ready in time. Try Start again." = "Core did not become ready in time. Try Start again.";
-"A different or incompatible Core is running. Stop it explicitly before trying again." = "A different or incompatible Core is running. Stop it explicitly before trying again.";
+"Administrator approval was cancelled. Core was not started." = "Administrator approval was cancelled. The connection service was not started.";
+"Core could not be installed or launched. Check administrator access and the app bundle." = "Could not install or start the connection service. Check administrator access and the app bundle.";
+"Core did not become ready in time. Try Start again." = "The connection service did not become ready in time. Try Start again.";
+"A different or incompatible Core is running. Stop it explicitly before trying again." = "A different or incompatible connection service is running. Stop it explicitly before trying again.";
 "Core reachable" = "Core reachable";
 "Core unavailable" = "Core unavailable";
 
@@ -308,14 +308,14 @@
 "Not connected" = "Not connected";
 "Select a profile and press Start." = "Select a profile and press Start.";
 
-"Core rejected the configuration. Edit or validate the selected profile before trying again." = "Core rejected the configuration. Edit or validate the selected profile before trying again.";
+"Core rejected the configuration. Edit or validate the selected profile before trying again." = "The configuration was rejected. Edit or validate the selected profile before trying again.";
 "IKEv2 is unavailable through daemon Start. Select another protocol." = "IKEv2 is unavailable through daemon Start. Select another protocol.";
-"Core could not finish stopping the connection. Check the failure reason and connection status." = "Core could not finish stopping the connection. Check the failure reason and connection status.";
-"Core could not start the connection. Check the failure reason before trying again." = "Core could not start the connection. Check the failure reason before trying again.";
+"Core could not finish stopping the connection. Check the failure reason and connection status." = "Could not finish disconnecting. Check the failure reason and connection status.";
+"Core could not start the connection. Check the failure reason before trying again." = "Could not start the connection. Check the failure reason before trying again.";
 "A connection is already running. Stop it before starting another." = "A connection is already running. Stop it before starting another.";
 "The connection changed before the request completed. Check its current status and try again." = "The connection changed before the request completed. Check its current status and try again.";
-"Core is shutting down. Wait for it to stop, then try Start again." = "Core is shutting down. Wait for it to stop, then try Start again.";
-"Core could not complete the request. Check the connection status before trying again." = "Core could not complete the request. Check the connection status before trying again.";
+"Core is shutting down. Wait for it to stop, then try Start again." = "The connection service is shutting down. Wait for it to stop, then try Start again.";
+"Core could not complete the request. Check the connection status before trying again." = "Could not complete the request. Check the connection status before trying again.";
 
 "Core running" = "Core running";
 "Core not running" = "Core not running";
@@ -910,3 +910,8 @@
 "Could not enable the VPN extension. Check permissions in System Settings and try again." = "Could not enable the VPN extension. Check permissions in System Settings and try again.";
 "Enable VPN extension" = "Enable VPN extension";
 "Cannot verify the VPN session. Retry after unlocking your Mac. If needed, remove only the disconnected Bimeron Direct VPN configuration in System Settings." = "Cannot verify the VPN session. Retry after unlocking your Mac. If needed, remove only the disconnected Bimeron Direct VPN configuration in System Settings.";
+
+"VPN recovery required" = "VPN recovery required";
+"Waiting for VPN cleanup confirmation. Check the tunnel status before retrying." = "Waiting for VPN cleanup confirmation. Check the tunnel status before retrying.";
+
+"Bimeron uses this extension to route traffic through the VPN connection you choose." = "Bimeron uses this extension to route traffic through the VPN connection you choose.";

@@ -7,6 +7,18 @@ final class SystemTunnelAck {
     private var initial: String?
     private var valid = true
 
+    // Cold provider IPC may exceed polling's budget. Start reserves time for save/load and dispatch.
+    @MainActor static func readReply(startDeadline: TunnelDeadline? = nil,
+                          now: () -> ContinuousClock.Instant = { .now },
+                          request: (ContinuousClock.Instant) async throws -> Data?) async throws -> Data? {
+        let end = startDeadline?.end.map { $0 - .seconds(3) } ?? now() + .seconds(3)
+        let limit = TunnelDeadline(end: end)
+        try limit.check(at: now())
+        let reply = try await request(end)
+        try limit.check(at: now())
+        return reply
+    }
+
     func credential(for id: String, create: Bool = false) throws -> (token: Data, pending: Bool) {
         guard UUID(uuidString: id) != nil else { throw TunnelBarrierError.unconfirmed }
         let key = "system-ack-" + id

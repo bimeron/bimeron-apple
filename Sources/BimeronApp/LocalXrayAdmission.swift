@@ -25,8 +25,7 @@ enum LocalXrayAdmission {
     // The sandbox permits launching the embedded helper, not a copy in writable storage.
     private static func checkDistribution(_ snapshot: LocalXrayStore.Snapshot, in store: LocalXrayStore, app: URL) async throws {
         let executable = app.appending(path: "Contents/MacOS/bimeron-core")
-        let identity = try executableIdentity(executable)
-        try DistributionCore.validate(in: app)
+        let identity = try DistributionCore.validate(in: app)
         try await admitSelection(snapshot, in: store, executable: executable, identity: identity,
                                  admit: admitOffline, fixtureIPC: { _ in })
     }
@@ -58,7 +57,7 @@ enum LocalXrayAdmission {
         }
         try FileManager.default.copyItem(at: executable, to: staged)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: staged.path)
-        let identity = try executableIdentity(staged)
+        let identity = try ExecutableIdentity(staged)
         guard identity.digest == expectedDigest else { throw XrayAdmissionError.unavailable }
         try await admitSelection(snapshot, in: store, executable: staged, identity: identity,
                                  admit: admit, fixtureIPC: fixtureIPC)
@@ -71,7 +70,7 @@ enum LocalXrayAdmission {
         fixtureIPC: @Sendable (Data) throws -> Void
     ) async throws {
         let verify: @Sendable () throws -> Void = {
-            guard try executableIdentity(executable) == identity else { throw XrayAdmissionError.unavailable }
+            guard try ExecutableIdentity(executable) == identity else { throw XrayAdmissionError.unavailable }
         }
         try verify()
         try await store.handOffVerifiedSelection(in: snapshot, validate: { envelope in
@@ -81,14 +80,14 @@ enum LocalXrayAdmission {
             try verify()
         }, handOff: fixtureIPC)
     }
+}
 
-    private struct ExecutableIdentity: Equatable, Sendable {
-        let device: dev_t
-        let inode: ino_t
-        let digest: String
-    }
+struct ExecutableIdentity: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let digest: String
 
-    private static func executableIdentity(_ executable: URL) throws -> ExecutableIdentity {
+    init(_ executable: URL) throws {
         let descriptor = executable.withUnsafeFileSystemRepresentation { path in
             path.map { open($0, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW) } ?? -1
         }
@@ -111,6 +110,8 @@ enum LocalXrayAdmission {
               pathState.st_dev == state.st_dev, pathState.st_ino == state.st_ino else {
             throw XrayAdmissionError.unavailable
         }
-        return ExecutableIdentity(device: state.st_dev, inode: state.st_ino, digest: digest)
+        device = state.st_dev
+        inode = state.st_ino
+        self.digest = digest
     }
 }

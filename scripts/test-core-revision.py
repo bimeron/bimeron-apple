@@ -10,6 +10,12 @@ import core_revision as core
 
 
 class CoreSourceTests(unittest.TestCase):
+    def test_reviewed_pin_is_the_canonical_061_release(self):
+        self.assertEqual(core.TAG, 'v0.6.1')
+        self.assertEqual(core.TAG_REVISION, '45ec5fbe262c9e1edef7f260e1a48398196cbe2b')
+        self.assertEqual(core.REVISION, core.TAG_REVISION)
+        self.assertEqual(core.version_for(core.REVISION), '0.6.1')
+
     def test_release_and_descendant_have_distinct_versions(self):
         tag, child = '1' * 40, '2' * 40
         with patch.multiple(core, TAG='v2.3.4', TAG_REVISION=tag, REVISION=child), \
