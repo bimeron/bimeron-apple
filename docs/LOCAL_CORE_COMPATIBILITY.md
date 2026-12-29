@@ -6,20 +6,26 @@ The CLI, Packet Tunnel and CI read the same full commit. Fetch the reviewed tag
 and its history as well as the selected commit. A shallow checkout that cannot
 prove ancestry fails the source check.
 
-The current source is a development descendant of `v0.6.0`. It restores the
-Apple stop acknowledgement, diagnostics, GeoData and offline Xray contracts.
-The unmodified tag lacks those contracts. A source build derives its version
-from the reviewed tag after checking the exact tag target and ancestry. An exact
-match uses the tag without the leading v. A reviewed descendant adds `-dev`.
-Both component manifests record the complete source SHA. The CLI reports Git
-build metadata. The provider uses an isolated Git archive, so its source SHA
-comes from the build recipe. The builder checks the linked bridge version,
-required ABI exports and the provider executable's Go build information.
+The current source is the canonical `v0.6.1` release at
+`45ec5fbe262c9e1edef7f260e1a48398196cbe2b`. Source verification checks the exact
+tag target and ancestry before deriving a build version. Direct uses `0.6.1`.
+The development app-extension recipe explicitly enables `APPLE_DEV_STOP_ACK=1`
+and builds both CLI and provider as `0.6.1-dev`, preserving Core's strict
+`app-extension:*-dev` guard. This suffix describes the development build mode,
+not a different source commit. An already-development version is not suffixed twice.
+Arbitrary version overrides and development ACK in a system extension are rejected.
+
+Both component manifests record the complete source SHA and must match the
+version derived for their build mode. The CLI reports Git build metadata. The
+provider uses an isolated Git archive, so its source SHA comes from the build
+recipe. The builder checks the linked bridge version, required ABI exports and
+the provider executable's Go build information. Neither channel changes Core's
+source, the canonical tag or the acknowledgement ownership rules.
 
 When advancing the pin, review the new commit and tag independently, update the
-three literals together and rerun the package tests. The current development
-app extension requires a development version for its stop acknowledgement.
-An exact release build must have compatible Core support before that gate can pass.
+three literals together and rerun both complete package recipes. A development
+app extension must retain its development version and ACK checks even when the
+reviewed source is an exact release tag.
 
 ## Downloaded CLI updates
 

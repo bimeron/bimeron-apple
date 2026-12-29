@@ -9,7 +9,7 @@ import platform
 import subprocess
 import tempfile
 
-from core_revision import development_revision, verify_source
+from core_revision import development_revision, uses_development_stop_ack, verify_source, version_for
 from go_toolchain import GO_VERSION
 
 
@@ -28,6 +28,7 @@ def main():
     args = parser.parse_args()
     try:
         revision = development_revision(args.local_core_revision)
+        stop_ack = uses_development_stop_ack(os.environ)
     except ValueError as error:
         parser.error(str(error))
     if platform.system() != 'Darwin' or platform.machine() not in ('arm64', 'x86_64'):
@@ -39,7 +40,8 @@ def main():
     if go_version != GO_VERSION:
         parser.error(f'{GO_VERSION} is required; supply an installed toolchain with --go')
     source, output = args.source.resolve(), args.output.resolve()
-    version = verify_source(source, revision, args.git)
+    verify_source(source, revision, args.git)
+    version = version_for(revision, development=stop_ack)
     output.mkdir(parents=True, exist_ok=True)
     binary = output / 'bimeron-core'
     with tempfile.TemporaryDirectory(prefix='bimeron-core-source-') as temporary:

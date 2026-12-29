@@ -269,6 +269,8 @@ class BundleTests(unittest.TestCase):
         self.check()
 
     def make_packet_tunnel(self):
+        self.manifest['version'] = checker.version_for(checker.REVISION, development=True)
+        (self.install / 'manifest.json').write_text(json.dumps(self.manifest))
         self.info.update(CFBundleIdentifier='com.noob-rp.bimeron',
                          RLExtensionKind='app-extension', RLKeychainGroup='TEAM.com.noob-rp.bimeron')
         self.write_info()
@@ -290,7 +292,7 @@ class BundleTests(unittest.TestCase):
         notices = self.contents / 'Resources/PacketTunnelCore'
         notices.mkdir()
         (notices / 'manifest.json').write_text(json.dumps(dict(
-            product_version='0.5.0', version=checker.version_for(checker.REVISION), go_version='go1.26.12', provenance='local-development-untrusted',
+            product_version='0.5.0', version=checker.version_for(checker.REVISION, development=True), go_version='go1.26.12', provenance='local-development-untrusted',
             revision=checker.REVISION, production_shipping=False)))
         for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
             (notices / name).write_text('notice')
@@ -302,14 +304,23 @@ class BundleTests(unittest.TestCase):
     def test_unsigned_recipe_does_not_invoke_signing_or_provisioning(self):
         self.check_packet_recipe(unsigned=True)
 
-    def check_packet_recipe(self, unsigned):
+    def test_pinned_release_uses_development_ack_in_unsigned_recipe(self):
+        self.check_packet_recipe(unsigned=True, pinned=True)
+
+    def test_pinned_release_uses_development_ack_in_signed_recipe(self):
+        self.check_packet_recipe(unsigned=False, pinned=True)
+
+    def check_packet_recipe(self, unsigned, pinned=False):
         spec = importlib.util.spec_from_file_location('builder', Path(__file__).with_name('build-packet-tunnel-app.py'))
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
         root = Path(self.temp.name)
         builder.ROOT = root
-        revision = 'ab' * 20
-        options = ['--local-core-revision', revision]
+        revision = checker.REVISION if pinned else 'ab' * 20
+        source_options = [] if pinned else ['--local-core-revision', revision]
+        options = list(source_options)
+        base_version = checker.version_for(revision)
+        expected_version = '0.6.1-dev' if pinned else '0.0.0-local-dev'
         self.make_packet_tunnel()
         extension = self.contents / 'PlugIns/BimeronPacketTunnel.appex'
         extension.rename(root / 'fixture.appex')
@@ -340,9 +351,11 @@ class BundleTests(unittest.TestCase):
             if unsigned:
                 self.assertNotEqual(args[0], 'codesign')
             if args[:2] == ('sh', 'scripts/build-app.sh'):
-                self.assertEqual(list(args[2:]), options[:2])
+                self.assertEqual(list(args[2:]), source_options)
+                self.assertEqual(kwargs['env']['APPLE_DEV_STOP_ACK'], '1')
+                self.assertEqual(kwargs['env']['APPLE_EXTENSION_KIND'], 'app-extension')
                 self.manifest['revision'] = revision
-                self.manifest['version'] = checker.version_for(revision)
+                self.manifest['version'] = expected_version
                 (self.install / 'manifest.json').write_text(json.dumps(self.manifest))
                 if unsigned:
                     app = Path(kwargs['env']['BIMERON_STAGING_APP'])
@@ -390,22 +403,42 @@ class BundleTests(unittest.TestCase):
                 for name in ('LICENSE', 'THIRD_PARTY_NOTICES.txt'):
                     (build / name).write_text('fixture')
 
-        outputs.insert(1, revision)
-        with patch.object(builder, 'verify_provider') as bridge, \
+        with patch.object(builder, 'verify_source', return_value=base_version) as source_check, \
+                patch.object(builder, 'verify_provider') as bridge, \
                 patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', ['builder'] + options), \
                 patch.object(builder.shutil, 'which', return_value='../fixture/bin/go'), \
                 patch.object(builder.subprocess, 'check_output', side_effect=outputs), \
                 patch.object(builder, 'run', side_effect=simulate) as run, patch('builtins.print'):
             builder.main()
             bridge.assert_called_once()
+            self.assertEqual(bridge.call_args.args[1], expected_version)
+            source_check.assert_called_once_with(root.resolve(), revision)
         if unsigned:
             self.addCleanup(shutil.rmtree, app.parent)
         mode = '--unsigned-staging' if unsigned else '--signed-entitlements'
         self.assertEqual(run.call_args.args, ('python3', 'scripts/check-app-bundle.py',
-                                              mode, str(app), *options[:2]))
+                                              mode, str(app), *source_options))
         self.assertTrue(Path(run.call_args.kwargs['env']['BIMERON_GO']).is_absolute())
         self.assertEqual(run.call_args.kwargs['env']['GOTOOLCHAIN'], 'local')
-        checker.check_bundle(app, local_revision=revision, unsigned_staging=unsigned)
+        checker.check_bundle(app, local_revision=revision if source_options else None, unsigned_staging=unsigned)
+
+    def test_pinned_development_packet_rejects_release_version_in_either_manifest(self):
+        self.make_packet_tunnel()
+        for path in (self.install / 'manifest.json', self.contents / 'Resources/PacketTunnelCore/manifest.json'):
+            original = path.read_bytes()
+            manifest = json.loads(original)
+            manifest['version'] = checker.version_for(checker.REVISION)
+            path.write_text(json.dumps(manifest))
+            with self.subTest(path=path.name), self.assertRaisesRegex(ValueError, 'manifest'):
+                self.check()
+            path.write_bytes(original)
+        self.check()
+
+    def test_plain_cli_rejects_development_label_without_build_mode(self):
+        self.manifest['version'] = checker.version_for(checker.REVISION, development=True)
+        (self.install / 'manifest.json').write_text(json.dumps(self.manifest))
+        with self.assertRaisesRegex(ValueError, 'manifest'):
+            self.check()
 
     def test_local_revision_requires_both_components_at_the_requested_commit(self):
         self.make_packet_tunnel()
