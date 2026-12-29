@@ -9,3 +9,7 @@
 - Tell the user when changing reasoning effort would help and name the recommended level. Continue at the current level unless the user changes it.
 - Use relevant skills when they improve the work, especially `ponytail` for coding tasks.
 - Use the `solarcadence` account for GitHub CLI and GitHub operations.
+
+## macOS Direct release
+
+For a macOS release request, follow the [Direct release and recovery guide](docs/macos-direct.md). Run the key-free preflight first. Check for an existing submission before starting a release and use the recovery command for an interrupted submission. Leave PIN entry to the system prompt.

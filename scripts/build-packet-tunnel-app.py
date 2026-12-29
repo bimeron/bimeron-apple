@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from core_revision import development_revision, verify_provider, verify_source
+from core_revision import development_revision, verify_provider, verify_source, version_for
 from go_toolchain import GO_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,7 +62,7 @@ def main():
     for name in required:
         if not os.environ.get(name):
             raise SystemExit('Missing environment variable: ' + name)
-    env = dict(os.environ, APPLE_EXTENSION_KIND='app-extension',
+    env = dict(os.environ, APPLE_EXTENSION_KIND='app-extension', APPLE_DEV_STOP_ACK='1',
                BUNDLE_ID=os.environ.get('BUNDLE_ID', 'com.noob-rp.bimeron'))
     go = shutil.which(env.get('BIMERON_GO', 'go'))
     if not go or Path(go).name != 'go':
@@ -74,7 +74,8 @@ def main():
     if go_version != GO_VERSION:
         parser.error(f'{GO_VERSION} is required')
     source = Path(env['BIMERON_CORE_SOURCE']).resolve()
-    version = verify_source(source, revision)
+    verify_source(source, revision)
+    version = version_for(revision, development=True)
     env.pop('BIMERON_STAGING_APP', None)
     if args.unsigned_staging:
         for key in ('TEAM_ID', 'SIGN_IDENTITY', 'HOST_PROFILE', 'EXTENSION_PROFILE'):

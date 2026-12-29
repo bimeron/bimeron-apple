@@ -14,7 +14,7 @@ struct AboutView: View {
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             return version
         }
-        guard let url = Bundle.module.url(forResource: "ProductVersion", withExtension: "txt"),
+        guard let url = Bundle.bimeronResources.url(forResource: "ProductVersion", withExtension: "txt"),
               let version = try? String(contentsOf: url, encoding: .utf8) else { return model.t("Unavailable") }
         return version.trimmingCharacters(in: .whitespacesAndNewlines)
     }

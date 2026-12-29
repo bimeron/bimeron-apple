@@ -112,3 +112,43 @@ import Testing
         try controller.recoverSavedPredecessor(expected: target, staged: nil, stopping: target, disconnected: true)
     }
 }
+
+@Test(arguments: ["active", "stopping"])
+@MainActor func recreatedControllerDoesNotTreatPreRebootRecordAsCleanup(state: String) throws {
+    let owner = TunnelIdentity(profileID: UUID(), attemptID: UUID(), instanceID: UUID())
+    // The v1 fixture deliberately has no boot field; a new GUI cannot infer cleanup from its age.
+    var data: Data? = Data("""
+    {"profile_id":"\(owner.profileID)","attempt_id":"\(owner.attemptID)",
+    "instance_id":"\(owner.instanceID)","state":"\(state)"}
+    """.utf8)
+    let reader = TunnelAckReader { account in
+        switch account {
+        case .current: data
+        case .enrolled: Data("1".utf8)
+        case .initial: nil
+        }
+    }
+    for _ in 0..<2 {
+        let controller = PacketTunnelController(bundleID: "test.fixture", reader: reader)
+        for _ in 0..<2 {
+            controller.observeCleanup(hasManager: true, configurationID: owner.profileID.uuidString,
+                                      active: false, disconnected: true, staged: nil, stopping: nil)
+            #expect(controller.cleanup == .pending)
+            #expect(controller.stopTarget?.identity == owner)
+        }
+    }
+    let controller = PacketTunnelController(bundleID: "test.fixture", reader: reader)
+    data = nil
+    controller.observeCleanup(hasManager: true, configurationID: owner.profileID.uuidString,
+                              active: false, disconnected: true, staged: nil, stopping: nil)
+    #expect(controller.cleanup == .unknown)
+    #expect(controller.cleanupBlocker == .ownerUnverified)
+    data = try JSONEncoder().encode(TunnelAck(profile_id: owner.profileID, attempt_id: owner.attemptID,
+                                              instance_id: owner.instanceID, state: .confirmed, reason: nil))
+    controller.observeCleanup(hasManager: true, configurationID: owner.profileID.uuidString,
+                              active: true, disconnected: false, staged: nil, stopping: nil)
+    #expect(controller.cleanup != .confirmed)
+    controller.observeCleanup(hasManager: true, configurationID: owner.profileID.uuidString,
+                              active: false, disconnected: true, staged: nil, stopping: nil)
+    #expect(controller.cleanup == .confirmed)
+}

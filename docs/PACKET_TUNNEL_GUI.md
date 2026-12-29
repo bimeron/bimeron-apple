@@ -59,6 +59,10 @@ Fetch the tag and its ancestry in the Core checkout. Run `python3 scripts/core_r
 to print the expected SHA. The provider manifest records it under
 `Resources/PacketTunnelCore/manifest.json`. The app and Core use independent versions.
 The development stop acknowledgement still requires a development Core version.
+This recipe enables the explicit development ACK build mode for both CLI and
+provider. At the exact v0.6.1 source pin they report `0.6.1-dev`; Direct continues
+to report `0.6.1`. Both manifests and executable metadata are checked against the
+mode-derived version, and already-development versions keep a single suffix.
 
 GUI traffic counters come from the connected provider's status response. Logs
 currently show system lifecycle transitions; the provider event history is not

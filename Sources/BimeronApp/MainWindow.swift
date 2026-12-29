@@ -2,7 +2,7 @@ import BimeronModel
 import SwiftUI
 
 struct MainWindow: View {
-    private static let logo = NSImage(contentsOf: Bundle.module.url(forResource: "blue-64", withExtension: "png")!)!
+    private static let logo = NSImage(contentsOf: Bundle.bimeronResources.url(forResource: "blue-64", withExtension: "png")!)!
     @Bindable var model: AppModel
     let quit: () -> Void
     var providerPromptChannel: ProviderPromptChannel? = nil

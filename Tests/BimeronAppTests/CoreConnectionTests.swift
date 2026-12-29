@@ -107,6 +107,37 @@ private actor ConnectionFixture {
     }
 }
 
+@Test(arguments: ["en", "ru"])
+@MainActor func rejectedConnectionDisplaysLocalizedFailureWithoutCore(language: String) async throws {
+    let errors = [
+        ("session_start_failed", "Could not start the connection. Check the failure reason before trying again.",
+         "Не удалось запустить подключение. Проверьте причину ошибки перед повторной попыткой."),
+        ("invalid_configuration", "The configuration was rejected. Edit or validate the selected profile before trying again.",
+         "Конфигурация отклонена. Измените или проверьте выбранный профиль перед повторной попыткой."),
+        ("daemon_shutting_down", "The connection service is shutting down. Wait for it to stop, then try Start again.",
+         "Служба подключения завершает работу. Дождитесь остановки и снова нажмите «Запустить»."),
+        ("future_error", "Could not complete the request. Check the connection status before trying again.",
+         "Не удалось выполнить запрос. Проверьте состояние подключения перед повторной попыткой.")
+    ]
+    for (code, english, russian) in errors {
+        let fixture = ConnectionFixture()
+        await fixture.setStartError(code)
+        let settings = try IsolatedAppSettings()
+        let connection = CoreConnection(client: DaemonClient(exchange: { try await fixture.exchange($0) }),
+                                        launch: { Issue.record("Error rendering must not launch Core") })
+        let model = AppModel(coreCLI: nil, defaults: settings.defaults, preferredLanguages: [language], connection: connection)
+        await connection.refresh()
+        await connection.start(file: URL(fileURLWithPath: "/tmp/rejected-presentation.conf"))
+        await connection.refresh()
+        let displayed = model.t(try #require(model.connection.actionErrorKey))
+        #expect(displayed == (language == "ru" ? russian : english))
+        #expect(!displayed.contains("Core"))
+        #expect(connection.actionError == code)
+        #expect(connection.state == .stopped && !connection.active)
+        #expect(await fixture.commands().filter { $0 == "start" }.count == 1)
+    }
+}
+
 @Test @MainActor func pinnedBuildMetadataAllowsReadiness() async {
     let fixture = ConnectionFixture()
     await fixture.enablePinnedMetadata()
@@ -411,7 +442,7 @@ private actor StopRaceFixture {
     #expect(connection.reason == "networksetup command failed")
     await connection.refresh()
     #expect(connection.canStart)
-    #expect(connection.actionErrorKey.map { Localization.text($0, language: "ru") } == "Core не удалось завершить остановку подключения. Проверьте причину ошибки и состояние подключения.")
+    #expect(connection.actionErrorKey.map { Localization.text($0, language: "ru") } == "Не удалось завершить отключение. Проверьте причину ошибки и состояние подключения.")
 }
 
 @Test @MainActor func aboutStatusDistinguishesReachableDaemonFromActiveTunnel() async {
@@ -746,11 +777,42 @@ private actor SlowHandshakeFixture {
                                     launch: { Issue.record("Status retry must not launch Core") })
     let model = AppModel(coreCLI: nil, defaults: settings.defaults, connection: connection)
     #expect(connection.state == .unknown)
-    await model.refreshVPNStatus()
+    #expect(!model.canRefreshVPNStatus)
+    await connection.refresh()
     #expect(connection.state == .stopped)
     let commands = await fixture.commands()
     #expect(commands.contains("hello"))
     #expect(!commands.contains("start") && !commands.contains("stop"))
     await model.refreshVPNStatus()
     #expect(await fixture.commands() == commands)
+}
+
+@Test(arguments: ["en", "ru"])
+@MainActor func previousStartErrorCannotDescribeANewPreparationFailure(language: String) async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fixture = ConnectionFixture()
+    await fixture.setStartError("session_start_failed")
+    let connection = CoreConnection(client: DaemonClient(exchange: { try await fixture.exchange($0) }))
+    await connection.refresh()
+    await connection.start(file: root.appending(path: "old.conf"))
+    await connection.refresh()
+    #expect(connection.actionError == "session_start_failed")
+    let settings = try IsolatedAppSettings()
+    let library = ProfileLibrary(directory: root)
+    let model = AppModel(library: library, coreCLI: nil, defaults: settings.defaults,
+                         preferredLanguages: [language], connection: connection)
+    let profile = try await library.add(ConfigDocument.new(name: "Fixture", key: "ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8388"))
+    await model.load()
+    try FileManager.default.removeItem(at: await library.file(for: profile.id))
+    #expect(connection.canStart)
+    #expect(model.libraryAvailable)
+    #expect(model.profiles.contains { $0.id == profile.id })
+    #expect(!model.presentingSheet && model.alertMessage == nil)
+    _ = try #require(model.action(for: profile.id))
+    model.performVPNAction(for: profile.id)
+    await model.vpnCommand?.value
+    #expect(model.commandErrorKey == "Cannot connect. Check the profile and VPN status.")
+    #expect(connection.actionError == "session_start_failed")
+    #expect(await fixture.commands().filter { $0 == "start" }.count == 1)
 }

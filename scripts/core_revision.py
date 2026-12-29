@@ -26,12 +26,23 @@ def development_revision(requested):
     return requested
 
 
-def version_for(revision):
+def uses_development_stop_ack(env):
+    mode = env.get('APPLE_DEV_STOP_ACK', '0')
+    if mode not in ('0', '1'):
+        raise ValueError('APPLE_DEV_STOP_ACK must be 0 or 1')
+    if mode == '1' and env.get('APPLE_EXTENSION_KIND') != 'app-extension':
+        raise ValueError('Development Stop ACK requires app-extension build mode')
+    return mode == '1'
+
+
+def version_for(revision, *, development=False):
     if revision == TAG_REVISION:
-        return TAG[1:]
-    if revision == REVISION:
-        return TAG[1:] + '-dev'
-    return '0.0.0-local-dev'
+        version = TAG[1:]
+    elif revision == REVISION:
+        version = TAG[1:] + '-dev'
+    else:
+        version = '0.0.0-local-dev'
+    return version + '-dev' if development and not version.endswith('-dev') else version
 
 
 def verify_source(source, revision, git='git'):

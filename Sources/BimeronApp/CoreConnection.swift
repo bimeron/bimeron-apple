@@ -10,11 +10,13 @@ import Observation
     nonisolated static let revision = CoreSource.revision
     private let recoveryFixture: (target: TunnelStopTarget, timeout: Duration, recover: @MainActor (TunnelStopTarget) async throws -> Void)?
     private let packetTunnel: PacketTunnelController?
+    let systemTunnel: SystemTunnelActivation?
     var usesPacketTunnel: Bool { packetTunnel != nil }
     private(set) var activeProfileID: UUID?
     private(set) var profileOwnership: VPNProfileOwnership?
     private(set) var identity: TunnelIdentity?
     private(set) var stopTarget: TunnelStopTarget?
+    private(set) var confirmedCleanupTarget: TunnelStopTarget?
     private(set) var recoverySnapshot: RecoveryPresentation.Reply?
     private var observedRetryTarget: PacketTunnelRetryTarget?
     private var dispatchedRetryTarget: PacketTunnelRetryTarget?
@@ -41,6 +43,7 @@ import Observation
             self.dispatchedRetryTarget = expected
         }
     }
+    private static let systemRecovery = "Cannot verify the VPN session. Retry after unlocking your Mac. If needed, remove only the disconnected Bimeron Direct VPN configuration in System Settings."
     private var cleanupReasonKey: String?
     var recoveryReasonKey: String? {
         if command.pending && !busy {
@@ -53,7 +56,12 @@ import Observation
     private let client: DaemonClient
     private(set) var state: LifecycleState = .unknown
     private(set) var busy = false
-    private var refreshing = false
+    private(set) var refreshing = false
+    private(set) var hasReadStatus = false
+    var checkingInitialStatus: Bool {
+        !hasReadStatus || systemTunnel?.phase == .checking
+    }
+    private(set) var startRequestRevision = 0
     private(set) var actionError: String?
     private(set) var active = false
     private(set) var profileName: String?
@@ -94,6 +102,14 @@ import Observation
     }
     func clearJournal() { journal.removeAll() }
 
+    private var lastTunnelDiagnostic: String?
+    private func recordTunnelDiagnostic(_ line: String) {
+        guard line != lastTunnelDiagnostic else { return }
+        lastTunnelDiagnostic = line
+        journal.append(LogEntry(message: line, origin: .networkExtension))
+        journal = Array(journal.suffix(500))
+    }
+
     private var eventInstance: String?
     private var cursor: UInt64 = 0
     private var statisticsAdapter: DaemonStatisticsAdapter?
@@ -106,7 +122,9 @@ import Observation
                            recover: @MainActor (TunnelStopTarget) async throws -> Void)? = nil) {
         self.recoveryFixture = recoveryFixture
         stopTarget = recoveryFixture?.target
-        packetTunnel = recoveryFixture == nil && Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String == "app-extension"
+        let kind = Bundle.main.object(forInfoDictionaryKey: "RLExtensionKind") as? String
+        systemTunnel = recoveryFixture == nil && kind == "system-extension" ? SystemTunnelActivation(bundle: .main) : nil
+        packetTunnel = recoveryFixture == nil && (kind == "app-extension" || systemTunnel != nil)
             ? PacketTunnelController(bundleID: Bundle.main.bundleIdentifier ?? "com.noob-rp.bimeron") : nil
         self.launch = launch
         self.pause = pause
@@ -175,6 +193,7 @@ import Observation
     }
 
     var canStart: Bool {
+        if let systemTunnel, systemTunnel.phase != .ready { return false }
         guard recoveryReasonKey == nil else { return false }
         if usesPacketTunnel && (!reachable || state == .unknown) { return false }
         return !busy && (state == .unknown || ([.stopped, .failed].contains(state) && !active))
@@ -206,7 +225,10 @@ import Observation
     func refresh() async {
         guard !busy, !refreshing, !retryInFlight else { return }
         refreshing = true
-        defer { refreshing = false }
+        defer {
+            refreshing = false
+            if !Task.isCancelled { hasReadStatus = true }
+        }
         if packetTunnel != nil { await refreshPacketTunnel(); return }
         await client.reconcile()
         await update()
@@ -259,6 +281,7 @@ import Observation
         invalidatePacketObservations()
         defer { busy = false }
         let deadline = ContinuousClock.now + (recoveryFixture?.timeout ?? .seconds(15))
+        confirmedCleanupTarget = nil
         try await command.run(until: deadline) {
             if let recoveryFixture = self.recoveryFixture {
                 try await recoveryFixture.recover(stopTarget)
@@ -273,9 +296,11 @@ import Observation
 
     func start(file: URL, libraryID: UUID, original: Data, prepared: Data,
                predecessor: TunnelIdentity?, deadline: ContinuousClock.Instant? = nil) async throws {
-        guard let packetTunnel, !busy, predecessor == nil || deadline != nil else {
+        guard systemTunnel == nil || systemTunnel?.phase == .ready,
+              let packetTunnel, !busy, predecessor == nil || deadline != nil else {
             throw TunnelBarrierError.unconfirmed
         }
+        startRequestRevision += 1
         busy = true
         tunnelGeneration += 1
         invalidatePacketObservations()
@@ -288,8 +313,10 @@ import Observation
             }
             actionError = nil
             copyTunnelState(packetTunnel)
+            recordTunnelDiagnostic("VPN stage=dispatch outcome=accepted")
         } catch {
             copyTunnelState(packetTunnel)
+            recordTunnelDiagnostic(TunnelOperationDiagnostic.failure(stage: packetTunnel.operationStage, error: error))
             actionError = "session_start_failed"
             throw error
         }
@@ -297,6 +324,7 @@ import Observation
 
     func start(file: URL) async {
         guard canStart else { return }
+        startRequestRevision += 1
         launchError = nil
         if usesPacketTunnel {
             do {
@@ -405,8 +433,9 @@ import Observation
     }
 
     private func copyTunnelState(_ tunnel: PacketTunnelController) {
+        if let diagnostic = tunnel.disconnectDiagnostic { recordTunnelDiagnostic(diagnostic) }
         observePacketCleanup(tunnel.cleanup, state: tunnel.state, active: tunnel.active, reachable: tunnel.reachable,
-                             blocker: tunnel.cleanupBlocker)
+                             blocker: tunnel.cleanupBlocker, target: tunnel.stopTarget)
         if identity != tunnel.identity { invalidatePacketObservations() }
         if tunnel.state != .connected { networkInterfaceObservation = nil }
         identity = tunnel.identity
@@ -426,7 +455,10 @@ import Observation
     }
 
     func observePacketCleanup(_ cleanup: PacketTunnelCleanup?, state: LifecycleState, active: Bool, reachable: Bool,
-                              blocker: TunnelCleanupBlocker? = nil) {
+                              blocker: TunnelCleanupBlocker? = nil, target: TunnelStopTarget? = nil) {
+        hasReadStatus = true
+        confirmedCleanupTarget = cleanup == .confirmed && !active && reachable && blocker == nil && !busy
+            ? target : nil
         self.state = state
         self.active = active
         self.reachable = reachable
@@ -436,6 +468,10 @@ import Observation
         }
         if let blocker {
             cleanupReasonKey = blocker.reasonKey
+            return
+        }
+        if systemTunnel != nil, !active, let cleanup, cleanup != .confirmed {
+            cleanupReasonKey = Self.systemRecovery
             return
         }
         switch cleanup {
@@ -453,6 +489,7 @@ import Observation
 
     private func refreshPacketTunnel() async {
         guard let packetTunnel, !command.pending else { return }
+        confirmedCleanupTarget = nil
         tunnelGeneration += 1
         let generation = tunnelGeneration
         do {
@@ -496,6 +533,7 @@ import Observation
             }
         } catch {
             guard !Task.isCancelled, generation == tunnelGeneration else { return }
+            recordTunnelDiagnostic(TunnelOperationDiagnostic.failure(stage: packetTunnel.operationStage, error: error))
             packetTunnel.revokeProviderPromptChannel()
             invalidatePacketObservations()
             // A missing provider reply is a telemetry failure, not evidence that NE stopped.
@@ -505,6 +543,9 @@ import Observation
                 activeProfileID = nil
                 profileOwnership = nil
                 reachable = false
+                if systemTunnel?.phase == .ready {
+                    cleanupReasonKey = Self.systemRecovery
+                }
                 state = .unknown
             }
         }

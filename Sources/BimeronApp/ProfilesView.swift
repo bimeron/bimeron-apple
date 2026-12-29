@@ -118,13 +118,24 @@ struct ProfilesView: View {
             }
             .padding(.top, 27)
 
+            if let activation = model.connection.systemTunnel, activation.phase != .ready {
+                HStack {
+                    Text(model.t(activation.phase.rawValue))
+                    Spacer()
+                    if activation.canRequest {
+                        Button(model.t("Enable VPN extension")) { activation.activate() }
+                            .disabled(model.connection.active || model.connection.busy)
+                    }
+                }
+            }
+
             HStack(spacing: 18) {
                 Image(systemName: "circle.fill")
                     .font(.caption)
                     .foregroundStyle(statusColor)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.t(model.connection.profileStatusKey))
+                    Text(model.t(model.profilesStatusKey))
                         .font(.headline)
                         .lineLimit(1)
                     if let statusSubtitle {
@@ -134,7 +145,7 @@ struct ProfilesView: View {
                     }
                 }
                 Spacer()
-                if model.connection.state == .unknown {
+                if model.showsVPNStatusRetry {
                     Button(model.t("Retry")) { Task { await model.refreshVPNStatus() } }
                         .disabled(!model.canRefreshVPNStatus)
                 } else if let retry = model.retryNowCommand() {
@@ -434,7 +445,8 @@ struct ProfilesView: View {
     }
 
     private var statusColor: Color {
-        switch model.connection.state {
+        if model.recoveryReasonKey != nil { return .orange }
+        return switch model.connection.state {
         case .connected: .green
         case .starting, .connecting, .reconnecting, .stopping: .orange
         case .unknown, .failed, .cleanupUnconfirmed: .orange
@@ -450,6 +462,7 @@ struct ProfilesView: View {
     }
 
     private var statusSubtitle: String? {
+        if model.recoveryReasonKey != nil { return nil }
         if let reason = model.connection.reason, !reason.isEmpty { return model.t(reason) }
         if model.connection.active, let name = model.connection.profileName {
             return model.t("Active profile") + ": " + name

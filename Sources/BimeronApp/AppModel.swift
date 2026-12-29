@@ -54,7 +54,10 @@ import Observation
     }
 
     var quitting = false
-    private(set) var commandErrorKey: String?
+    private var commandErrorRevision = 0
+    private var alertRevision = 0
+    private(set) var commandErrorKey: String? { didSet { commandErrorRevision += 1 } }
+    private var recoveryFailure: (target: TunnelStopTarget, commandRevision: Int?, alertRevision: Int?)?
     private(set) var switching = false
     private var waitingForStop = false
     private var automaticStartPending = false
@@ -65,6 +68,7 @@ import Observation
         guard monitoring == nil else { return }
         monitoring = Task { [weak self, connection] in
             await connection.monitor {
+                self?.reconcileRecoveryFailure()
                 self?.refreshAutoConnect()
                 self?.refreshRecovery()
             }
@@ -136,6 +140,11 @@ import Observation
 
     private let now: () -> ContinuousClock.Instant
     var recoveryReasonKey: String? { vpn.recoveryReasonKey }
+    var profilesStatusKey: String {
+        if recoveryReasonKey != nil { return "VPN recovery required" }
+        if connection.state == .unknown && connection.checkingInitialStatus { return "Checking VPN status…" }
+        return connection.profileStatusKey
+    }
     var canRecover: Bool { recoveryReasonKey != nil && vpn.stopTarget?.identity != nil && vpnCommand == nil && !quitting && !presentingSheet && alertMessage == nil }
     private(set) var vpnCommand: Task<Void, Never>?
     private var vpnCommandID: UUID?
@@ -165,7 +174,7 @@ import Observation
     private var restoredProfiles: [(profile: StoredProfile, created: Date)] = []
     private(set) var historyBusy = false
     private(set) var orderBusy = false
-    var alertMessage: String?
+    var alertMessage: String? { didSet { alertRevision += 1 } }
     var alertTitle: String {
         switch alertMessage {
         case t("VPN recovery verified."): t("VPN Recovery")
@@ -335,7 +344,9 @@ import Observation
         if switching { return "Switching VPN profile…" }
         if waitingForStop { return "Core: stopping; cleanup pending" }
         if menuTargetProfileID != nil { return "Core: connecting" }
-        if readingVPNStatus { return "Checking VPN status…" }
+        if readingVPNStatus || (connection.state == .unknown && connection.checkingInitialStatus) {
+            return "Checking VPN status…"
+        }
         return nil
     }
 
@@ -429,8 +440,13 @@ import Observation
 
     private var readingVPNStatus = false
 
+    var showsVPNStatusRetry: Bool {
+        connection.state == .unknown && !connection.checkingInitialStatus &&
+            (connection.systemTunnel == nil || connection.systemTunnel?.phase == .ready)
+    }
+
     var canRefreshVPNStatus: Bool {
-        connection.state == .unknown && vpnCommand == nil && !quitting && !readingVPNStatus
+        showsVPNStatusRetry && !connection.refreshing && vpnCommand == nil && !quitting && !readingVPNStatus
     }
 
     func refreshVPNStatus() async {
@@ -513,6 +529,7 @@ import Observation
 
     private func dispatchVPNAction(_ action: VPNAction, automatic: Bool) {
         automaticStartPending = automatic
+        let priorStartRequestRevision = connection.startRequestRevision
         commandErrorKey = nil
         let deadline = now() + .seconds(15)
         if case .connect(let profile, let predecessor) = action {
@@ -551,7 +568,9 @@ import Observation
                     }
                 } catch {
                     if !Task.isCancelled {
-                        commandErrorKey = recoveryReasonKey ?? connection.actionErrorKey ?? "Cannot connect. Check the profile and VPN status."
+                        let currentError = connection.startRequestRevision != priorStartRequestRevision
+                            ? connection.actionErrorKey : nil
+                        commandErrorKey = recoveryReasonKey ?? currentError ?? "Cannot connect. Check the profile and VPN status."
                     }
                 }
             }
@@ -631,23 +650,47 @@ import Observation
     func recoverVPN(expected: TunnelStopTarget? = nil) {
         guard canRecover else { return }
         commandErrorKey = nil
+        recoveryFailure = nil
+        let target = expected ?? vpn.stopTarget
+        let pendingCommandRevision = commandErrorRevision
+        let pendingAlertRevision = alertRevision
         vpnCommand = Task {
             defer { vpnCommand = nil }
             do {
                 try Task.checkCancellation()
                 if let expected {
                     try await connection.recoverVPN(expected: expected)
-                    alertMessage = t("VPN recovery verified.")
+                    if alertRevision == pendingAlertRevision { alertMessage = t("VPN recovery verified.") }
                 } else {
                     try await vpn.recoverVPN()
                 }
             } catch {
                 if !Task.isCancelled {
-                    commandErrorKey = recoveryReasonKey ?? "VPN recovery could not be confirmed."
-                    if expected != nil { alertMessage = t("VPN recovery could not be confirmed. Check the tunnel status and retry.") }
+                    var ownedCommandRevision: Int?
+                    var ownedAlertRevision: Int?
+                    if commandErrorRevision == pendingCommandRevision {
+                        commandErrorKey = "Waiting for VPN cleanup confirmation. Check the tunnel status before retrying."
+                        ownedCommandRevision = commandErrorRevision
+                    }
+                    if expected != nil, alertRevision == pendingAlertRevision {
+                        alertMessage = t("Waiting for VPN cleanup confirmation. Check the tunnel status before retrying.")
+                        ownedAlertRevision = alertRevision
+                    }
+                    if let target {
+                        recoveryFailure = (target, ownedCommandRevision, ownedAlertRevision)
+                    }
                 }
             }
         }
+    }
+
+    func reconcileRecoveryFailure() {
+        guard let failure = recoveryFailure, vpnCommand == nil,
+              connection.confirmedCleanupTarget == failure.target,
+              !vpn.active, vpn.reachable, recoveryReasonKey == nil else { return }
+        if commandErrorRevision == failure.commandRevision { commandErrorKey = nil }
+        if alertRevision == failure.alertRevision { alertMessage = nil }
+        recoveryFailure = nil
     }
 
     private func cancelDestination() {

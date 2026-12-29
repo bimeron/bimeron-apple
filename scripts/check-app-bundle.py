@@ -12,7 +12,7 @@ import subprocess
 import sys
 from xml.parsers.expat import ExpatError
 
-from core_revision import REVISION, development_revision, version_for
+from core_revision import REVISION, development_revision, uses_development_stop_ack, version_for
 from go_toolchain import GO_VERSION
 
 
@@ -157,8 +157,9 @@ def _check_bundle(app, local_revision, signed, *, intermediate, unsigned_staging
         info = plistlib.load(stream)
     require(isinstance(info, dict), 'Info.plist must be a dictionary')
     revision = development_revision(local_revision)
-    version = version_for(revision)
     packet_tunnel = info.get('RLExtensionKind') == 'app-extension'
+    stop_ack = uses_development_stop_ack(os.environ)
+    version = version_for(revision, development=packet_tunnel or stop_ack)
     if unsigned_staging:
         require(packet_tunnel and not signed and not intermediate, 'Expected unsigned Packet Tunnel staging')
     if intermediate:
@@ -205,7 +206,8 @@ def _check_bundle(app, local_revision, signed, *, intermediate, unsigned_staging
     require((bundle / 'ProductVersion.txt').read_text().strip() == PRODUCT_VERSION,
             'Product version resource mismatch')
     for path in (resources / 'bimeron.icns', bundle / 'bimeron.icns',
-                 bundle / 'blue-64.png', bundle / 'menu-disconnected-44.png'):
+                 bundle / 'blue-64.png', bundle / 'menu-disconnected-44.png',
+                 bundle / 'menu-connected-44.png'):
         nonempty(path)
     tables = [read_strings(bundle / language / 'Localizable.strings')
               for language in ('en.lproj', 'ru.lproj')]

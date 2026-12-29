@@ -69,7 +69,7 @@ struct CoreLauncher: Sendable {
          binaries.appending(path: "bimeron-core").path,
          binaries.appending(path: "bimeron-detach").path,
          manifest.sha256, manifest.detach_sha256, String(uid),
-         String(localized: "Bimeron needs administrator approval to install and start its development Core.", bundle: .module)]
+         String(localized: "Bimeron needs administrator approval to install and start its development Core.", bundle: .bimeronResources)]
     }
 
     static func verifyPayloads(binaries: URL, manifest: BundledCoreManifest) throws {
