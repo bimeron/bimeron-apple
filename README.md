@@ -6,10 +6,36 @@ network connections.
 
 [![macOS UI](https://github.com/bimeron/bimeron-apple/actions/workflows/macos.yml/badge.svg)](https://github.com/bimeron/bimeron-apple/actions/workflows/macos.yml)
 
-**Start here:** [Platform status](#platform-status) · [Build and run](#build-and-run) · [Profile editor](#profile-editor-macos) · [Packet Tunnel development build](docs/PACKET_TUNNEL_GUI.md)
+**Start here:** [Install on macOS](#install-on-macos) · [Platform status](#platform-status) · [Build and run](#build-and-run) · [Profile editor](#profile-editor-macos) · [Packet Tunnel development build](docs/PACKET_TUNNEL_GUI.md)
 
 This README describes the source revision you are viewing. Development builds
 and local acceptance evidence do not imply a public release or App Store availability.
+
+## Install on macOS
+
+For macOS 14 or later on Apple silicon and Intel Macs, the signed and notarized
+Bimeron Direct pre-release is available through [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask bimeron/tap/bimeron
+```
+
+Or download the [v0.5.0 DMG](https://github.com/bimeron/bimeron-apple/releases/download/v0.5.0/bimeron-macos-0.5.0.dmg)
+from the [release page](https://github.com/bimeron/bimeron-apple/releases/tag/v0.5.0).
+Open the disk image, drag **Bimeron Direct** to **Applications**, eject the image,
+and launch the app from Applications. Approve the system extension and VPN
+configuration when macOS prompts you, following any instructions in System Settings.
+
+To update or uninstall a Homebrew installation:
+
+```sh
+brew update
+brew upgrade --cask bimeron/tap/bimeron
+# To uninstall:
+brew uninstall --cask bimeron/tap/bimeron
+```
+
+Bimeron is coming soon to the Mac App Store and to the App Store for iPhone, iPad and Apple TV.
 
 ## Platform status
 
